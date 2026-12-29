@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ITINERARY, getSpotsForDay } from '../../../shared/itinerary.js';
 import { apiUrl } from '../config/api.js';
 
 const ALLOWED_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
@@ -10,6 +11,7 @@ const ALLOWED_MIME_TYPES = new Set([
   'image/gif',
 ]);
 const MAX_BATCH_FILES = 30;
+const CUSTOM_SPOT_OPTION = '__custom__';
 
 function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return '';
@@ -34,21 +36,33 @@ function makeItemId(file) {
   return `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-export default function UploadPanel({ onUploaded }) {
+export default function UploadPanel({
+  uploaderName,
+  onEditUploader,
+  onUploaded,
+  defaultDayKey = 'day_0',
+}) {
   const fileInputRef = useRef(null);
   const itemsRef = useRef([]);
 
+  const [dayKey, setDayKey] = useState(defaultDayKey);
+  const [selectedSpot, setSelectedSpot] = useState('');
+  const [customSpot, setCustomSpot] = useState('');
   const [items, setItems] = useState([]);
   const [skippedNotes, setSkippedNotes] = useState([]);
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
-  const [feedback, setFeedback] = useState(null); // { type: 'success' | 'partial' | 'error', title, message, details? }
+  const [feedback, setFeedback] = useState(null);
+
+  const presetSpots = getSpotsForDay(dayKey);
+  const isCustomSpotActive =
+    dayKey === 'extras' || selectedSpot === CUSTOM_SPOT_OPTION;
+  const resolvedSpot = isCustomSpotActive ? customSpot.trim() : selectedSpot.trim();
 
   useEffect(() => {
     itemsRef.current = items;
   }, [items]);
 
-  // Revoke any remaining preview object URLs on unmount.
   useEffect(() => {
     return () => {
       for (const item of itemsRef.current) {
@@ -56,6 +70,13 @@ export default function UploadPanel({ onUploaded }) {
       }
     };
   }, []);
+
+  function handleDayChange(event) {
+    const nextDay = event.target.value;
+    setDayKey(nextDay);
+    setSelectedSpot('');
+    setCustomSpot('');
+  }
 
   function handleFileChange(event) {
     const picked = Array.from(event.target.files || []);
@@ -130,8 +151,24 @@ export default function UploadPanel({ onUploaded }) {
   function handleUpload() {
     if (items.length === 0 || uploading) return;
 
+    const cleanName = uploaderName.trim();
+    if (!cleanName) {
+      setFeedback({
+        type: 'error',
+        title: 'Name required',
+        message: 'Set your name before uploading so everyone knows who shared these photos.',
+      });
+      onEditUploader?.();
+      return;
+    }
+
     const uploadUrl = apiUrl('/api/photos');
     const formData = new FormData();
+    formData.append('uploaderName', cleanName);
+    formData.append('dayKey', dayKey);
+    if (resolvedSpot) {
+      formData.append('spot', resolvedSpot);
+    }
     for (const item of items) {
       formData.append('photos', item.file);
     }
@@ -183,18 +220,19 @@ export default function UploadPanel({ onUploaded }) {
         setSkippedNotes([]);
         setProgress(100);
 
+        const destinationLabel = resolvedSpot || 'Unsorted';
         if (batchSkipped.length > 0) {
           setFeedback({
             type: 'partial',
             title: `Uploaded ${uploadedCount} ${uploadedCount === 1 ? 'photo' : 'photos'} (${batchSkipped.length} skipped)`,
-            message: 'Gallery refreshed with the uploaded photos.',
+            message: `Saved under ${dayKey} · ${destinationLabel}.`,
             details: batchSkipped,
           });
         } else {
           setFeedback({
             type: 'success',
             title: `Uploaded ${uploadedCount} ${uploadedCount === 1 ? 'photo' : 'photos'}`,
-            message: 'New photos are now live in the gallery.',
+            message: `Saved under ${dayKey} · ${destinationLabel}.`,
           });
         }
 
@@ -208,7 +246,12 @@ export default function UploadPanel({ onUploaded }) {
 
       setFeedback({
         type: 'error',
-        title: xhr.status === 413 ? 'File too large' : xhr.status === 415 ? 'Unsupported file' : 'Upload failed',
+        title:
+          xhr.status === 413
+            ? 'File too large'
+            : xhr.status === 415
+              ? 'Unsupported file'
+              : 'Upload failed',
         message: serverMessage,
       });
     };
@@ -226,11 +269,90 @@ export default function UploadPanel({ onUploaded }) {
             Add Trip Photos
           </h2>
           <p className="upload-subtitle">
-            JPG, PNG, WebP, or GIF · up to {MAX_BATCH_FILES} photos per batch
+            JPG, PNG, WebP, or GIF · up to {MAX_BATCH_FILES} per batch
           </p>
         </div>
 
-        <div className="upload-header-actions">
+        <button
+          type="button"
+          className="uploader-chip"
+          onClick={onEditUploader}
+          disabled={uploading}
+        >
+          {uploaderName ? (
+            <>
+              <span className="uploader-chip-dot" aria-hidden="true" />
+              {uploaderName} <span className="uploader-chip-edit">Edit</span>
+            </>
+          ) : (
+            'Set your name'
+          )}
+        </button>
+      </div>
+
+      <div className="upload-fields">
+        <div className="field-group">
+          <label htmlFor="upload-day" className="field-label">
+            Day <span className="field-req">*</span>
+          </label>
+          <select
+            id="upload-day"
+            className="field-control"
+            value={dayKey}
+            onChange={handleDayChange}
+            disabled={uploading}
+          >
+            {ITINERARY.map((day) => (
+              <option key={day.key} value={day.key}>
+                {day.label}
+                {day.spots.length > 0 ? ` — ${day.spots.join(', ')}` : ' — Optional custom spot'}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {dayKey !== 'extras' && (
+          <div className="field-group">
+            <label htmlFor="upload-spot" className="field-label">
+              Spot <span className="field-opt">(optional)</span>
+            </label>
+            <select
+              id="upload-spot"
+              className="field-control"
+              value={selectedSpot}
+              onChange={(e) => setSelectedSpot(e.target.value)}
+              disabled={uploading}
+            >
+              <option value="">Unsorted (skip spot)</option>
+              {presetSpots.map((spot) => (
+                <option key={spot} value={spot}>
+                  {spot}
+                </option>
+              ))}
+              <option value={CUSTOM_SPOT_OPTION}>+ Custom spot…</option>
+            </select>
+          </div>
+        )}
+
+        {isCustomSpotActive && (
+          <div className="field-group">
+            <label htmlFor="upload-custom-spot" className="field-label">
+              Custom spot <span className="field-opt">(blank → Unsorted)</span>
+            </label>
+            <input
+              id="upload-custom-spot"
+              type="text"
+              className="field-control"
+              value={customSpot}
+              onChange={(e) => setCustomSpot(e.target.value)}
+              placeholder="e.g., Sunset Point, Beach Café"
+              maxLength={60}
+              disabled={uploading}
+            />
+          </div>
+        )}
+
+        <div className="field-group field-group-action">
           <input
             ref={fileInputRef}
             type="file"
@@ -242,7 +364,7 @@ export default function UploadPanel({ onUploaded }) {
           />
           <button
             type="button"
-            className="btn-outline"
+            className="btn-outline choose-btn"
             onClick={() => fileInputRef.current?.click()}
             disabled={uploading || items.length >= MAX_BATCH_FILES}
           >
@@ -310,15 +432,16 @@ export default function UploadPanel({ onUploaded }) {
               <div className="upload-progress-track">
                 <div className="upload-progress-fill" style={{ width: `${progress}%` }} />
               </div>
-              <span className="upload-progress-label">
-                Uploading… {progress}%
-              </span>
+              <span className="upload-progress-label">Uploading… {progress}%</span>
             </div>
           )}
 
           <div className="upload-footer">
             <span className="upload-summary">
-              {items.length} selected · {formatBytes(totalBytes)}
+              {items.length} selected · {formatBytes(totalBytes)} →{' '}
+              <strong>
+                {dayKey} / {resolvedSpot || 'Unsorted'}
+              </strong>
             </span>
             <div className="upload-footer-actions">
               <button

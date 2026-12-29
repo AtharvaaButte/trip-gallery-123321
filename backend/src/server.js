@@ -1,6 +1,7 @@
 import os from 'node:os';
 import app from './app.js';
-import { getMaxUploadMb, getPhotoDir } from './services/storage.js';
+import { getDb, getDbPath } from './services/db.js';
+import { getMaxUploadMb, getPhotoDir, reconcilePhotoDir } from './services/storage.js';
 
 const PORT = Number(process.env.PORT) || 4000;
 const HOST = process.env.HOST?.trim() || '0.0.0.0';
@@ -20,16 +21,41 @@ function getLanUrls(port) {
   return urls;
 }
 
-app.listen(PORT, HOST, () => {
-  console.log(`trip-gallery backend listening (bound to ${HOST}:${PORT}):`);
-  console.log(`  Local:      http://localhost:${PORT}`);
-  if (HOST === '0.0.0.0' || HOST === '::') {
-    for (const url of getLanUrls(PORT)) {
-      console.log(`  Network:    ${url}`);
+async function start() {
+  getDb();
+
+  try {
+    const summary = await reconcilePhotoDir();
+    if (summary.missingRoot) {
+      console.log(`Reconcile skipped: PHOTO_DIR does not exist yet (${summary.photoDir})`);
+    } else if (summary.imported > 0) {
+      console.log(
+        `Reconciled ${summary.imported} loose photo(s) into extras/Unsorted (${summary.existing} already indexed).`,
+      );
+    } else {
+      console.log(`Reconcile complete: ${summary.existing} photo(s) indexed, 0 new.`);
     }
-  } else if (HOST !== 'localhost' && HOST !== '127.0.0.1') {
-    console.log(`  Network:    http://${HOST}:${PORT}`);
+  } catch (err) {
+    console.warn('Warning: failed to reconcile PHOTO_DIR on startup:', err.message);
   }
-  console.log(`  Photo Dir:  ${getPhotoDir()}`);
-  console.log(`  Max Upload: ${getMaxUploadMb()} MB per file`);
+
+  app.listen(PORT, HOST, () => {
+    console.log(`trip-gallery backend listening (bound to ${HOST}:${PORT}):`);
+    console.log(`  Local:      http://localhost:${PORT}`);
+    if (HOST === '0.0.0.0' || HOST === '::') {
+      for (const url of getLanUrls(PORT)) {
+        console.log(`  Network:    ${url}`);
+      }
+    } else if (HOST !== 'localhost' && HOST !== '127.0.0.1') {
+      console.log(`  Network:    http://${HOST}:${PORT}`);
+    }
+    console.log(`  Photo Dir:  ${getPhotoDir()}`);
+    console.log(`  DB Path:    ${getDbPath()}`);
+    console.log(`  Max Upload: ${getMaxUploadMb()} MB per file`);
+  });
+}
+
+start().catch((err) => {
+  console.error('Failed to start backend:', err);
+  process.exit(1);
 });

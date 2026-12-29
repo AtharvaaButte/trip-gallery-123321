@@ -1,22 +1,27 @@
 # trip-gallery
 
-Offline hotspot photo gallery for sharing trip photos with 6–8 family members over a local Wi-Fi hotspot — no internet required.
+Offline hotspot photo gallery for sharing trip photos with 6–8 family members over a local Wi-Fi hotspot — powered by Node.js/Express, built-in SQLite (`node:sqlite`), and a mobile-first React (Vite) frontend.
 
-> **Note:** Code, configuration, and documentation are prepared for offline hotspot use. Live hotspot testing should be performed after switching back to your mobile hotspot.
+> **Note:** No live mobile hotspot testing is assumed during setup. Pull the latest changes and run/verify once connected back to your mobile hotspot.
 
 ## Project Structure
 
 ```text
 trip-gallery/
-├── backend/                     # Node.js + Express API (plain JS, ESM)
+├── shared/
+│   ├── itinerary.js             # Trip days (day_0..day_10 + extras) and exact spots
+│   └── package.json             # ESM marker
+├── backend/                     # Node.js + Express API (requires Node 22.13+ / 24+)
 │   ├── src/
 │   │   ├── app.js               # Express app, CORS middleware, route mounting
-│   │   ├── server.js            # Entry point (HOST/PORT/PHOTO_DIR logging)
+│   │   ├── server.js            # Initializes SQLite, reconciles loose files, binds HOST:PORT
 │   │   ├── routes/
 │   │   │   ├── health.js        # GET /api/health
-│   │   │   └── photos.js        # GET/POST /api/photos, GET /api/photos/:filename
+│   │   │   └── photos.js        # GET/POST /api/photos, /facets, /:id/file, /:id/thumb
 │   │   └── services/
-│   │       └── storage.js       # Safe directory reading, upload sanitization & traversal checks
+│   │       ├── db.js            # SQLite schema (photos table), filters & cursor pagination
+│   │       ├── storage.js       # Safe upload staging, folder routing, reconcile & traversal guards
+│   │       └── thumbs.js        # Cached thumbnails in backend/cache/thumbs (safe fallback to original)
 │   ├── .env.example
 │   └── package.json
 ├── frontend/                    # Vite + React mobile-first gallery
@@ -24,163 +29,128 @@ trip-gallery/
 │   │   ├── config/
 │   │   │   └── api.js           # Single API_BASE_URL helper (VITE_API_BASE_URL)
 │   │   ├── components/
-│   │   │   ├── Lightbox.jsx     # Full-screen viewer (next/prev, swipe, download)
-│   │   │   └── UploadPanel.jsx  # Multi-photo upload picker, preview queue & progress
-│   │   ├── App.jsx              # Gallery grid, count badge, refresh & states
+│   │   │   ├── Lightbox.jsx     # Full-screen viewer (tags, swipe, next/prev, Save)
+│   │   │   └── UploadPanel.jsx  # Day/Spot form, uploader chip, previews & progress
+│   │   ├── App.jsx              # Recent/Extras tabs, filter pills, pagination & uploader modal
 │   │   ├── App.css
 │   │   └── main.jsx
 │   ├── index.html
-│   ├── vite.config.js           # server.host = true, server.port = 5173
+│   ├── vite.config.js           # server.host = true, server.port = 5173, fs.allow: ['..']
 │   ├── .env.example
 │   └── package.json
 └── README.md
 ```
+
+## Trip Itinerary (`shared/itinerary.js`)
+
+| Key | Spots |
+| --- | --- |
+| `day_0` | Kopar Khairane |
+| `day_1` | Gangeshwar Temple, Somnath, Junagadh / Girnar |
+| `day_2` | Girnar Trek |
+| `day_3` | Dwarka, Bet Dwarka |
+| `day_4` | Bhuj, Dholavira, White Rann |
+| `day_5` | Rani Ki Vav, Modhera, Adalaj, Akshardham |
+| `day_6` | Pavagadh, Vadodara, Kuber Bhandari, Nilkanthdham |
+| `day_7` | Statue of Unity |
+| `day_8` | Ujjain, Sarafa Bazar, Omkareshwar |
+| `day_9` | Omkareshwar, Ghrishneshwar |
+| `day_10` | Ellora Caves, Kopar Khairane |
+| `extras` | *(custom optional spot)* |
+
+## Storage Layout & SQLite
+
+- **Root folder (`PHOTO_DIR`):** defaults to `~/storage/shared/TripGallery/temp`.
+- **Tagged upload (`spot` provided):** saved under `<PHOTO_DIR>/<dayKey>/<spot-slug>/` with `bucket = 'tagged'`.
+- **Unsorted upload (`spot` blank/omitted):** saved under `<PHOTO_DIR>/unsorted/<dayKey>/` with `spot = 'Unsorted'`, `bucket = 'unsorted'`.
+- **Startup reconcile:** recursively scans `PHOTO_DIR` (skipping dotfiles and `.tmp-uploads/`) and imports any loose image files not already indexed with `day_key = 'extras'`, `spot = 'Unsorted'`, `bucket = 'unsorted'`, `uploader_name = 'Imported'`.
+- **Database (`DB_PATH`):** defaults to `backend/data/gallery.db` (`photos` table using built-in `node:sqlite`, so no native C++ build is needed on Termux).
+- **Thumbnails:** cached in `backend/cache/thumbs/`. If optional `sharp` is installed, generates resized 480px JPEG thumbnails; otherwise safely falls back to serving the original image with `X-Thumb-Fallback: original` and long cache headers.
 
 ## API Endpoints
 
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/api/health` | Returns `{ status: "ok", timestamp, uptime }` |
-| `GET` | `/api/photos` | Lists `.jpg`, `.jpeg`, `.png`, `.webp`, `.gif` files (case-insensitive, skips hidden files) in `PHOTO_DIR`, sorted newest first. Returns `{ photoDir, count, photos: [{ name, url, size, mtimeMs }] }`. |
-| `GET` | `/api/photos/:filename` | Sanitizes with `path.basename()`, enforces path stays inside `PHOTO_DIR`, sets `Content-Type` and `Cache-Control`, and sends the image file. |
-| `POST` | `/api/photos` | Accepts `multipart/form-data` with field `photos` (up to 30 files per batch). Validates `.jpg`/`.jpeg`/`.png`/`.webp`/`.gif` extensions and MIME types, enforces `MAX_UPLOAD_MB` per file, sanitizes names, avoids overwrites, creates `PHOTO_DIR` if missing, and returns `201 Created` with `{ uploadedCount, files: [{ name, url, size, mtimeMs }] }`. |
+| `GET` | `/api/photos` | Filterable, cursor-paginated listing. Query params: `day`, `spot`, `bucket` (`tagged` \| `unsorted`), `uploader`, `limit` (default `24`, max `100`), `cursor`. Returns `{ items, nextCursor, total }`. |
+| `GET` | `/api/photos/facets` | Returns `{ uploaders, days, spots }` counts for filter pills. |
+| `POST` | `/api/photos` | `multipart/form-data` upload. Requires `uploaderName`, `dayKey` (`day_0`..`day_10` or `extras`), and `photos` files (up to 30/batch). Optional `spot`. Returns `201 Created` with `{ uploadedCount, items, files }`. |
+| `GET` | `/api/photos/:id/file` | Serves original image by SQLite `id` (path-traversal guarded). |
+| `GET` | `/api/photos/:id/thumb` | Serves cached thumbnail from `backend/cache/thumbs/` (or original fallback). |
 
-Example upload request:
+Example upload:
 
 ```bash
 curl -X POST http://<host>:4000/api/photos \
-  -F "photos=@photo1.jpg" \
-  -F "photos=@photo2.png"
+  -F "uploaderName=Atharva" \
+  -F "dayKey=day_1" \
+  -F "spot=Somnath" \
+  -F "photos=@somnath1.jpg"
 ```
-
-Upload error status codes:
-
-- `400` — missing `photos` field, unexpected field, or batch over 30 files
-- `413` — file exceeds `MAX_UPLOAD_MB` per-file limit
-- `415` — unsupported file extension or MIME type
-- `500` — storage/permission or unexpected server error
 
 ## Running Backend on Android (Termux)
 
-1. Grant Termux access to shared storage (one-time setup):
+1. Grant storage access once:
 
    ```bash
    termux-setup-storage
    ```
 
-2. Install dependencies inside `backend/`:
+2. Install dependencies (Node.js 22.13+ or 24+ required for built-in `node:sqlite`):
 
    ```bash
    cd backend
    npm install
    ```
 
-3. Start the backend pointing at your shared photo folder:
+3. Start the backend:
 
    ```bash
-   PHOTO_DIR="$HOME/storage/shared/temp" HOST=0.0.0.0 PORT=4000 node src/server.js
+   PHOTO_DIR="$HOME/storage/shared/TripGallery/temp" HOST=0.0.0.0 PORT=4000 node src/server.js
    ```
-
-   *(If `PHOTO_DIR` is omitted, it defaults to `path.join(os.homedir(), 'storage/shared/temp')`.)*
 
 ### Backend Environment Variables (`backend/.env.example`)
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `PORT` | `4000` | Port to listen on |
-| `HOST` | `0.0.0.0` | Interface to bind (`0.0.0.0` allows hotspot clients) |
-| `PHOTO_DIR` | `$HOME/storage/shared/temp` | External folder containing trip photos (e.g. `/storage/emulated/0/temp`) |
-| `MAX_UPLOAD_MB` | `25` | Maximum upload size per file in MB for `POST /api/photos` |
-| `CORS_ORIGIN` | *(empty)* | Optional comma-separated allowed origins; when empty, request origins are reflected for local/LAN/hotspot use |
+| `HOST` | `0.0.0.0` | Bind address (`0.0.0.0` exposes to hotspot clients) |
+| `PHOTO_DIR` | `$HOME/storage/shared/TripGallery/temp` | Root media directory |
+| `DB_PATH` | `backend/data/gallery.db` | SQLite database file path |
+| `MAX_UPLOAD_MB` | `25` | Per-file upload limit in MB |
+| `CORS_ORIGIN` | *(empty)* | Comma-separated allowed origins (reflects request origin when empty) |
 
-## Running Frontend (Dev Mode)
+## Running Frontend (Vite + React)
 
-1. Copy `frontend/.env.example` to `frontend/.env.local` and update `VITE_API_BASE_URL` to your mobile hotspot host IP after switching back to the hotspot:
+1. Copy `frontend/.env.example` to `frontend/.env.local` and set `VITE_API_BASE_URL` to your hotspot host IP after switching back to the hotspot:
 
    ```bash
    cd frontend
    cp .env.example .env.local
    ```
 
-   Example `frontend/.env.local`:
-
-   ```env
-   VITE_API_BASE_URL=http://10.219.100.104:4000
-   ```
-
-   *(All `fetch()` calls and `<img src>` URLs read from `frontend/src/config/api.js`. Leave `VITE_API_BASE_URL` empty when serving the built frontend from the same origin as the API.)*
-
-2. Install dependencies and start Vite:
+2. Install dependencies and start dev mode:
 
    ```bash
    npm install
    npm run dev
    ```
 
-   Vite runs with `server.host: true` and `server.port: 5173`, so devices on the hotspot can open `http://<host-ip>:5173`.
+   Vite runs with `server.host: true` and `server.port: 5173`. All requests and image URLs go through `frontend/src/config/api.js`.
 
-## Running Backend & Frontend on Two Terminals (Desktop Dev)
+## Frontend Features
 
-**Terminal 1 — Backend:**
+- **Remembered uploader name:** saved once in `localStorage` with a quick Edit button.
+- **Upload form:** required Day selector (`day_0`..`day_10` + `extras`), optional Spot dropdown (populated from `shared/itinerary.js`) plus optional custom spot input (blank saves as `Unsorted`), multi-file preview queue, progress bar, and inline status banners.
+- **Gallery:** Recent view and Extras/Unsorted tab, Day/Spot/Uploader filter pills, cursor-based **Load more** pagination, cached thumbnail grid, and full-screen lightbox with swipe, keyboard navigation, metadata tags, and **Save**.
 
-```bash
-cd backend
-npm install
-PHOTO_DIR="/path/to/your/photos" HOST=0.0.0.0 PORT=4000 node src/server.js
-```
+## Serving Built Frontend from Express (Single Process)
 
-**Terminal 2 — Frontend:**
+Build with an empty `VITE_API_BASE_URL` so the bundle uses same-origin `/api/...`:
 
 ```bash
 cd frontend
-npm install
-npm run dev
+VITE_API_BASE_URL= npm run build
 ```
 
-## Serving the Built Frontend Alongside the API (Single Process)
-
-When you want family members to open a single URL (port `4000`):
-
-1. Build the frontend with an empty `VITE_API_BASE_URL` so it uses same-origin `/api/...`:
-
-   ```bash
-   cd frontend
-   VITE_API_BASE_URL= npm run build
-   ```
-
-2. Mount `frontend/dist` in `backend/src/app.js` after `/api` routes (before the JSON 404 handler):
-
-   ```js
-   import path from 'node:path';
-   import { fileURLToPath } from 'node:url';
-
-   const __dirname = path.dirname(fileURLToPath(import.meta.url));
-   const frontendDist = path.resolve(__dirname, '../../frontend/dist');
-
-   app.use('/api', healthRouter);
-   app.use('/api', photosRouter);
-
-   app.use('/api', (req, res) => {
-     res.status(404).json({ error: 'Not found', path: req.originalUrl });
-   });
-
-   app.use(express.static(frontendDist));
-   app.get('/{*splat}', (req, res) => {
-     res.sendFile(path.join(frontendDist, 'index.html'));
-   });
-   ```
-
-3. Run only the backend on port `4000`:
-
-   ```bash
-   cd backend
-   PHOTO_DIR="$HOME/storage/shared/temp" HOST=0.0.0.0 PORT=4000 node src/server.js
-   ```
-
-## Live Hotspot Verification Checklist (Run After Switching Back)
-
-1. Turn on the mobile hotspot and connect family devices.
-2. Start the backend in Termux with `PHOTO_DIR="$HOME/storage/shared/temp" HOST=0.0.0.0 PORT=4000 node src/server.js`.
-3. Update `VITE_API_BASE_URL` to the hotspot host IP shown in the startup log.
-4. Check `GET http://<hotspot-ip>:4000/api/health` and `GET http://<hotspot-ip>:4000/api/photos`.
-5. Open the gallery on a phone, upload a few photos, tap **Refresh**, open a photo in the lightbox, and test next/prev navigation.
+Then mount `frontend/dist` in `backend/src/app.js` after `/api` routes with Express 5 SPA fallback (`app.get('/{*splat}', ...)`).

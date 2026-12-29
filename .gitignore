@@ -8,3 +8,8 @@ dist/
 Thumbs.db
 desktop.ini
 ._*
+backend/data/
+backend/cache/
+*.db
+*.db-wal
+*.db-shm

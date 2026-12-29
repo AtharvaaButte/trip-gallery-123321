@@ -1,0 +1,295 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_DB_PATH = path.resolve(__dirname, '../../data/gallery.db');
+
+let dbInstance = null;
+let dbPathInUse = null;
+
+export function getDbPath() {
+  const configured = process.env.DB_PATH?.trim();
+  if (!configured) return DEFAULT_DB_PATH;
+  return path.resolve(configured);
+}
+
+export function getDb() {
+  const targetPath = getDbPath();
+  if (dbInstance && dbPathInUse === targetPath) {
+    return dbInstance;
+  }
+
+  if (dbInstance) {
+    dbInstance.close();
+    dbInstance = null;
+  }
+
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+
+  const db = new DatabaseSync(targetPath);
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA busy_timeout = 5000;');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS photos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      filename TEXT NOT NULL,
+      original_name TEXT NOT NULL,
+      uploader_name TEXT NOT NULL,
+      day_key TEXT NOT NULL,
+      spot TEXT NOT NULL,
+      bucket TEXT NOT NULL CHECK (bucket IN ('tagged', 'unsorted')),
+      relative_path TEXT NOT NULL UNIQUE,
+      size_bytes INTEGER NOT NULL,
+      mtime_ms REAL NOT NULL,
+      uploaded_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_photos_mtime_id ON photos (mtime_ms DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_photos_day_spot ON photos (day_key, spot);
+    CREATE INDEX IF NOT EXISTS idx_photos_bucket ON photos (bucket);
+    CREATE INDEX IF NOT EXISTS idx_photos_uploader ON photos (uploader_name);
+  `);
+
+  dbInstance = db;
+  dbPathInUse = targetPath;
+  return db;
+}
+
+export function closeDb() {
+  if (dbInstance) {
+    dbInstance.close();
+    dbInstance = null;
+    dbPathInUse = null;
+  }
+}
+
+export function serializePhotoRow(row) {
+  return {
+    id: row.id,
+    filename: row.filename,
+    name: row.filename,
+    originalName: row.original_name,
+    uploaderName: row.uploader_name,
+    dayKey: row.day_key,
+    spot: row.spot,
+    bucket: row.bucket,
+    relativePath: row.relative_path,
+    size: row.size_bytes,
+    sizeBytes: row.size_bytes,
+    mtimeMs: row.mtime_ms,
+    uploadedAt: row.uploaded_at,
+    url: `/api/photos/${row.id}/file`,
+    thumbUrl: `/api/photos/${row.id}/thumb`,
+  };
+}
+
+export function insertPhotoRecord({
+  filename,
+  originalName,
+  uploaderName,
+  dayKey,
+  spot,
+  bucket,
+  relativePath,
+  sizeBytes,
+  mtimeMs,
+  uploadedAt,
+}) {
+  const db = getDb();
+  const stmt = db.prepare(`
+    INSERT INTO photos (
+      filename,
+      original_name,
+      uploader_name,
+      day_key,
+      spot,
+      bucket,
+      relative_path,
+      size_bytes,
+      mtime_ms,
+      uploaded_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const result = stmt.run(
+    filename,
+    originalName,
+    uploaderName,
+    dayKey,
+    spot,
+    bucket,
+    relativePath,
+    sizeBytes,
+    mtimeMs,
+    uploadedAt,
+  );
+
+  const id = Number(result.lastInsertRowid);
+  return getPhotoById(id);
+}
+
+export function insertPhotoIfMissing(record) {
+  const db = getDb();
+  const stmt = db.prepare(`
+    INSERT OR IGNORE INTO photos (
+      filename,
+      original_name,
+      uploader_name,
+      day_key,
+      spot,
+      bucket,
+      relative_path,
+      size_bytes,
+      mtime_ms,
+      uploaded_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const result = stmt.run(
+    record.filename,
+    record.originalName,
+    record.uploaderName,
+    record.dayKey,
+    record.spot,
+    record.bucket,
+    record.relativePath,
+    record.sizeBytes,
+    record.mtimeMs,
+    record.uploadedAt,
+  );
+
+  return Number(result.changes) > 0;
+}
+
+export function getPhotoById(id) {
+  const db = getDb();
+  const row = db.prepare('SELECT * FROM photos WHERE id = ?').get(id);
+  return row ? serializePhotoRow(row) : null;
+}
+
+function encodeCursor(mtimeMs, id) {
+  return Buffer.from(JSON.stringify({ mtimeMs, id }), 'utf8').toString('base64url');
+}
+
+function decodeCursor(cursor) {
+  if (!cursor || typeof cursor !== 'string') return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      Number.isFinite(parsed.mtimeMs) &&
+      Number.isInteger(parsed.id) &&
+      parsed.id > 0
+    ) {
+      return { mtimeMs: parsed.mtimeMs, id: parsed.id };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function queryPhotos({ day, spot, bucket, uploader, limit = 24, cursor } = {}) {
+  const db = getDb();
+
+  const where = [];
+  const params = [];
+
+  if (day) {
+    where.push('day_key = ?');
+    params.push(day);
+  }
+  if (spot) {
+    where.push('LOWER(spot) = LOWER(?)');
+    params.push(spot);
+  }
+  if (bucket) {
+    where.push('bucket = ?');
+    params.push(bucket);
+  }
+  if (uploader) {
+    where.push('LOWER(uploader_name) = LOWER(?)');
+    params.push(uploader);
+  }
+
+  const baseWhereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+  const totalRow = db
+    .prepare(`SELECT COUNT(*) AS count FROM photos ${baseWhereSql}`)
+    .get(...params);
+  const total = Number(totalRow?.count || 0);
+
+  const pageWhere = [...where];
+  const pageParams = [...params];
+  const decodedCursor = decodeCursor(cursor);
+
+  if (decodedCursor) {
+    pageWhere.push('(mtime_ms < ? OR (mtime_ms = ? AND id < ?))');
+    pageParams.push(decodedCursor.mtimeMs, decodedCursor.mtimeMs, decodedCursor.id);
+  }
+
+  const parsedLimit = Number(limit);
+  const safeLimit = Number.isInteger(parsedLimit)
+    ? Math.min(100, Math.max(1, parsedLimit))
+    : 24;
+
+  const pageWhereSql = pageWhere.length > 0 ? `WHERE ${pageWhere.join(' AND ')}` : '';
+  const rows = db
+    .prepare(
+      `SELECT * FROM photos ${pageWhereSql} ORDER BY mtime_ms DESC, id DESC LIMIT ?`,
+    )
+    .all(...pageParams, safeLimit + 1);
+
+  const hasMore = rows.length > safeLimit;
+  const pageRows = hasMore ? rows.slice(0, safeLimit) : rows;
+  const items = pageRows.map(serializePhotoRow);
+
+  let nextCursor = null;
+  if (hasMore && pageRows.length > 0) {
+    const last = pageRows[pageRows.length - 1];
+    nextCursor = encodeCursor(last.mtime_ms, last.id);
+  }
+
+  return {
+    items,
+    nextCursor,
+    total,
+  };
+}
+
+export function getPhotoFacets() {
+  const db = getDb();
+
+  const uploaders = db
+    .prepare(
+      `SELECT uploader_name AS name, COUNT(*) AS count
+       FROM photos
+       GROUP BY LOWER(uploader_name)
+       ORDER BY count DESC, uploader_name ASC`,
+    )
+    .all()
+    .map((row) => ({ name: row.name, count: Number(row.count) }));
+
+  const days = db
+    .prepare(
+      `SELECT day_key AS dayKey, bucket, COUNT(*) AS count
+       FROM photos
+       GROUP BY day_key, bucket`,
+    )
+    .all()
+    .map((row) => ({ dayKey: row.dayKey, bucket: row.bucket, count: Number(row.count) }));
+
+  const spots = db
+    .prepare(
+      `SELECT day_key AS dayKey, spot, COUNT(*) AS count
+       FROM photos
+       GROUP BY day_key, LOWER(spot)
+       ORDER BY day_key ASC, count DESC, spot ASC`,
+    )
+    .all()
+    .map((row) => ({ dayKey: row.dayKey, spot: row.spot, count: Number(row.count) }));
+
+  return { uploaders, days, spots };
+}

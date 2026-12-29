@@ -1,11 +1,13 @@
 import { useEffect, useRef } from 'react';
-import { getPhotoUrl } from '../config/api.js';
+import { getDayByKey } from '../../../shared/itinerary.js';
+import { getPhotoFileUrl } from '../config/api.js';
 
 function formatBytes(bytes) {
-  if (!Number.isFinite(bytes) || bytes < 0) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value < 0) return '';
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 function formatDate(mtimeMs) {
@@ -44,7 +46,9 @@ export default function Lightbox({ photos, index, onClose, onNavigate }) {
 
   if (!photo) return null;
 
-  const src = getPhotoUrl(photo);
+  const src = getPhotoFileUrl(photo);
+  const dayLabel = getDayByKey(photo.dayKey)?.label || photo.dayKey;
+  const displayName = photo.originalName || photo.filename || photo.name;
 
   function goPrev() {
     onNavigate((index - 1 + photos.length) % photos.length);
@@ -75,7 +79,7 @@ export default function Lightbox({ photos, index, onClose, onNavigate }) {
       className="lightbox"
       role="dialog"
       aria-modal="true"
-      aria-label={`Photo viewer: ${photo.name}`}
+      aria-label={`Photo viewer: ${displayName}`}
       onClick={onClose}
     >
       <div className="lightbox-topbar" onClick={(e) => e.stopPropagation()}>
@@ -85,9 +89,9 @@ export default function Lightbox({ photos, index, onClose, onNavigate }) {
         <div className="lightbox-topbar-actions">
           <a
             href={src}
-            download={photo.name}
+            download={displayName}
             className="lightbox-btn"
-            aria-label={`Download ${photo.name}`}
+            aria-label={`Download ${displayName}`}
           >
             Save
           </a>
@@ -119,7 +123,7 @@ export default function Lightbox({ photos, index, onClose, onNavigate }) {
           </button>
         )}
 
-        <img className="lightbox-image" src={src} alt={photo.name} />
+        <img className="lightbox-image" src={src} alt={displayName} />
 
         {hasMultiple && (
           <button
@@ -134,9 +138,20 @@ export default function Lightbox({ photos, index, onClose, onNavigate }) {
       </div>
 
       <div className="lightbox-footer" onClick={(e) => e.stopPropagation()}>
-        <p className="lightbox-name">{photo.name}</p>
+        <div className="lightbox-tags">
+          <span className="lightbox-tag">{dayLabel}</span>
+          <span className={`lightbox-tag ${photo.bucket === 'unsorted' ? 'lightbox-tag-muted' : ''}`}>
+            {photo.spot}
+          </span>
+          {photo.uploaderName && (
+            <span className="lightbox-tag lightbox-tag-uploader">by {photo.uploaderName}</span>
+          )}
+        </div>
+        <p className="lightbox-name">{displayName}</p>
         <p className="lightbox-meta">
-          {[formatBytes(photo.size), formatDate(photo.mtimeMs)].filter(Boolean).join(' · ')}
+          {[formatBytes(photo.sizeBytes ?? photo.size), formatDate(photo.mtimeMs)]
+            .filter(Boolean)
+            .join(' · ')}
         </p>
       </div>
     </div>

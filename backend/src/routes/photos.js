@@ -1,51 +1,57 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Router } from 'express';
 import multer from 'multer';
+import { isValidDayKey } from '../../../shared/itinerary.js';
+import {
+  getPhotoById,
+  getPhotoFacets,
+  insertPhotoRecord,
+  queryPhotos,
+} from '../services/db.js';
 import {
   MAX_UPLOAD_FILES,
+  buildUploadTarget,
   cleanupFiles,
-  ensurePhotoDir,
+  ensureStagingDir,
   getMaxUploadBytes,
   getMaxUploadMb,
   getUniqueFilename,
   isSupportedUpload,
-  listPhotos,
-  resolveSafePhotoPath,
+  moveFileSafely,
+  resolveSafeRelativePhotoPath,
+  toPosixRelative,
 } from '../services/storage.js';
+import { getOrCreateThumbnail } from '../services/thumbs.js';
 
 const router = Router();
 
-const diskStorage = multer.diskStorage({
+const stagingStorage = multer.diskStorage({
   destination: (req, _file, cb) => {
-    ensurePhotoDir()
-      .then((photoDir) => {
-        req._uploadDir = photoDir;
-        cb(null, photoDir);
+    ensureStagingDir()
+      .then(({ photoDir, stagingDir }) => {
+        req._photoDir = photoDir;
+        req._stagingDir = stagingDir;
+        cb(null, stagingDir);
       })
       .catch((err) => cb(err));
   },
   filename: (req, file, cb) => {
-    if (!req._reservedUploadNames) {
-      req._reservedUploadNames = new Set();
+    if (!req._stagedPaths) {
+      req._stagedPaths = [];
     }
-    if (!req._writtenUploadPaths) {
-      req._writtenUploadPaths = [];
-    }
-
-    const targetDir = req._uploadDir;
-    getUniqueFilename(targetDir, file.originalname, req._reservedUploadNames)
-      .then((finalName) => {
-        req._writtenUploadPaths.push(path.join(targetDir, finalName));
-        cb(null, finalName);
-      })
-      .catch((err) => cb(err));
+    const ext = path.extname(path.basename(file.originalname || '')).toLowerCase() || '.bin';
+    const tempName = `upload-${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}${ext}`;
+    const fullTempPath = path.join(req._stagingDir, tempName);
+    req._stagedPaths.push(fullTempPath);
+    cb(null, tempName);
   },
 });
 
 function createUploadMiddleware() {
   return multer({
-    storage: diskStorage,
+    storage: stagingStorage,
     limits: {
       files: MAX_UPLOAD_FILES,
       fileSize: getMaxUploadBytes(),
@@ -64,24 +70,61 @@ function createUploadMiddleware() {
   }).array('photos', MAX_UPLOAD_FILES);
 }
 
-router.get('/photos', async (req, res, next) => {
+function parsePhotoId(rawId) {
+  if (!/^\d+$/.test(rawId || '')) return null;
+  const parsed = Number(rawId);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function sendSafeFile(res, next, fileInfo, headers) {
+  res.sendFile(
+    fileInfo.filename,
+    {
+      root: path.dirname(fileInfo.filePath),
+      dotfiles: 'deny',
+      headers: {
+        'Content-Type': fileInfo.contentType,
+        'X-Content-Type-Options': 'nosniff',
+        ...headers,
+      },
+    },
+    (err) => {
+      if (err && !res.headersSent) {
+        next(err);
+      }
+    },
+  );
+}
+
+router.get('/photos/facets', (_req, res, next) => {
   try {
-    const result = await listPhotos();
     res.set('Cache-Control', 'no-store');
-    res.json(result);
+    res.json(getPhotoFacets());
   } catch (err) {
-    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
-      return res.status(404).json({
-        error: 'Photo directory not found',
-        code: err.code,
-      });
+    next(err);
+  }
+});
+
+router.get('/photos', (req, res, next) => {
+  try {
+    const day = typeof req.query.day === 'string' ? req.query.day.trim() : '';
+    const spot = typeof req.query.spot === 'string' ? req.query.spot.trim() : '';
+    const bucket = typeof req.query.bucket === 'string' ? req.query.bucket.trim() : '';
+    const uploader = typeof req.query.uploader === 'string' ? req.query.uploader.trim() : '';
+    const limit = req.query.limit ?? 24;
+    const cursor = typeof req.query.cursor === 'string' ? req.query.cursor.trim() : '';
+
+    if (day && !isValidDayKey(day)) {
+      return res.status(400).json({ error: `Invalid day filter "${day}".` });
     }
-    if (err && err.code === 'EACCES') {
-      return res.status(403).json({
-        error: 'Permission denied reading photo directory',
-        code: err.code,
-      });
+    if (bucket && bucket !== 'tagged' && bucket !== 'unsorted') {
+      return res.status(400).json({ error: `Invalid bucket filter "${bucket}".` });
     }
+
+    const result = queryPhotos({ day, spot, bucket, uploader, limit, cursor });
+    res.set('Cache-Control', 'no-store');
+    return res.json(result);
+  } catch (err) {
     return next(err);
   }
 });
@@ -90,9 +133,11 @@ router.post('/photos', (req, res, next) => {
   const upload = createUploadMiddleware();
 
   upload(req, res, async (err) => {
+    const stagedPaths = Array.isArray(req._stagedPaths) ? req._stagedPaths : [];
+
     if (err) {
-      if (Array.isArray(req._writtenUploadPaths) && req._writtenUploadPaths.length > 0) {
-        await cleanupFiles(req._writtenUploadPaths);
+      if (stagedPaths.length > 0) {
+        await cleanupFiles(stagedPaths);
       }
 
       if (err instanceof multer.MulterError) {
@@ -139,59 +184,142 @@ router.post('/photos', (req, res, next) => {
     }
 
     const uploadedFiles = Array.isArray(req.files) ? req.files : [];
+    const uploaderName =
+      typeof req.body?.uploaderName === 'string'
+        ? req.body.uploaderName.trim().slice(0, 50)
+        : '';
+    const dayKey = typeof req.body?.dayKey === 'string' ? req.body.dayKey.trim() : '';
+    const rawSpot = typeof req.body?.spot === 'string' ? req.body.spot : '';
+
     if (uploadedFiles.length === 0) {
+      await cleanupFiles(stagedPaths);
       return res.status(400).json({
         error: 'No photos received. Attach one or more images using the "photos" field.',
       });
     }
 
+    if (!uploaderName) {
+      await cleanupFiles(stagedPaths);
+      return res.status(400).json({
+        error: 'uploaderName is required.',
+      });
+    }
+
+    if (!isValidDayKey(dayKey)) {
+      await cleanupFiles(stagedPaths);
+      return res.status(400).json({
+        error: 'dayKey must be one of day_0..day_10 or extras.',
+      });
+    }
+
+    const photoDir = req._photoDir;
+    const { spot, bucket, relativeDir } = buildUploadTarget(dayKey, rawSpot);
+    const targetDir = path.join(photoDir, ...relativeDir.split('/'));
+    const reservedNames = new Set();
+    const movedPaths = [];
+
     try {
-      const files = await Promise.all(
-        uploadedFiles.map(async (file) => {
-          const stats = await fs.stat(file.path);
-          return {
-            name: file.filename,
-            url: `/api/photos/${encodeURIComponent(file.filename)}`,
-            size: stats.size,
-            mtimeMs: stats.mtimeMs,
-          };
-        }),
-      );
+      await fs.mkdir(targetDir, { recursive: true });
+      const items = [];
+      const uploadedAt = new Date().toISOString();
+
+      for (const file of uploadedFiles) {
+        const finalName = await getUniqueFilename(targetDir, file.originalname, reservedNames);
+        const finalPath = path.join(targetDir, finalName);
+
+        await moveFileSafely(file.path, finalPath);
+        movedPaths.push(finalPath);
+
+        const stats = await fs.stat(finalPath);
+        const relativePath = toPosixRelative(photoDir, finalPath);
+
+        const record = insertPhotoRecord({
+          filename: finalName,
+          originalName: path.basename(file.originalname || finalName),
+          uploaderName,
+          dayKey,
+          spot,
+          bucket,
+          relativePath,
+          sizeBytes: stats.size,
+          mtimeMs: stats.mtimeMs,
+          uploadedAt,
+        });
+
+        items.push(record);
+      }
 
       return res.status(201).json({
-        uploadedCount: files.length,
-        files,
+        uploadedCount: items.length,
+        items,
+        files: items,
       });
-    } catch (statErr) {
-      return next(statErr);
+    } catch (moveErr) {
+      await cleanupFiles([...stagedPaths, ...movedPaths]);
+      if (moveErr && moveErr.code === 'EACCES') {
+        return res.status(500).json({
+          error: 'Permission denied writing to photo directory.',
+          code: moveErr.code,
+        });
+      }
+      return next(moveErr);
     }
   });
 });
 
-router.get('/photos/:filename', async (req, res, next) => {
+router.get('/photos/:id/file', async (req, res, next) => {
   try {
-    const resolved = await resolveSafePhotoPath(req.params.filename);
+    const id = parsePhotoId(req.params.id);
+    if (!id) {
+      return res.status(400).json({ error: 'Invalid photo ID.' });
+    }
+
+    const photo = getPhotoById(id);
+    if (!photo) {
+      return res.status(404).json({ error: 'Photo not found.' });
+    }
+
+    const resolved = await resolveSafeRelativePhotoPath(photo.relativePath);
     if (resolved.error) {
       return res.status(resolved.status).json({ error: resolved.error });
     }
 
-    res.sendFile(
-      resolved.filename,
-      {
-        root: path.dirname(resolved.filePath),
-        dotfiles: 'deny',
-        headers: {
-          'Content-Type': resolved.contentType,
-          'Cache-Control': 'public, max-age=3600',
-          'X-Content-Type-Options': 'nosniff',
-        },
-      },
-      (err) => {
-        if (err && !res.headersSent) {
-          next(err);
-        }
-      },
-    );
+    return sendSafeFile(res, next, resolved, {
+      'Cache-Control': 'public, max-age=3600',
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/photos/:id/thumb', async (req, res, next) => {
+  try {
+    const id = parsePhotoId(req.params.id);
+    if (!id) {
+      return res.status(400).json({ error: 'Invalid photo ID.' });
+    }
+
+    const photo = getPhotoById(id);
+    if (!photo) {
+      return res.status(404).json({ error: 'Photo not found.' });
+    }
+
+    const resolved = await resolveSafeRelativePhotoPath(photo.relativePath);
+    if (resolved.error) {
+      return res.status(resolved.status).json({ error: resolved.error });
+    }
+
+    const thumb = await getOrCreateThumbnail(photo, resolved.filePath);
+    if (thumb) {
+      return sendSafeFile(res, next, thumb, {
+        'Cache-Control': 'public, max-age=86400',
+      });
+    }
+
+    return sendSafeFile(res, next, resolved, {
+      'Cache-Control': 'public, max-age=86400',
+      'X-Thumb-Fallback': 'original',
+    });
   } catch (err) {
     return next(err);
   }
