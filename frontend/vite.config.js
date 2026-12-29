@@ -8,7 +8,7 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react()],
     server: {
-      host: '0.0.0.0',
+      host: true,
       port: 5173,
       proxy: {
         '/api': {
@@ -18,7 +18,7 @@ export default defineConfig(({ mode }) => {
       },
     },
     preview: {
-      host: '0.0.0.0',
+      host: true,
       port: 4173,
     },
   };

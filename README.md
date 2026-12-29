@@ -1,60 +1,117 @@
 # trip-gallery
 
-A monorepo containing two independent packages:
+Offline hotspot photo gallery for sharing trip photos with 6–8 family members over a local Wi-Fi hotspot — no internet required.
+
+> **Note:** Code, configuration, and documentation are prepared for offline hotspot use. Live hotspot testing should be performed after switching back to your mobile hotspot.
+
+## Project Structure
 
 ```text
 trip-gallery/
-├── backend/                  # Node.js + Express API (plain JS, ESM)
+├── backend/                     # Node.js + Express API (plain JS, ESM)
 │   ├── src/
-│   │   ├── app.js            # Express app, CORS middleware, route mounting
-│   │   ├── server.js         # Entry point (binds to 0.0.0.0:PORT)
+│   │   ├── app.js               # Express app, CORS middleware, route mounting
+│   │   ├── server.js            # Entry point (HOST/PORT/PHOTO_DIR logging)
 │   │   ├── routes/
-│   │   │   ├── health.js     # GET /api/health
-│   │   │   └── photos.js     # Placeholder (no upload logic yet)
+│   │   │   ├── health.js        # GET /api/health
+│   │   │   └── photos.js        # GET /api/photos, GET /api/photos/:filename
 │   │   └── services/
-│   │       └── storage.js    # Placeholder (no storage logic yet)
+│   │       └── storage.js       # Safe directory reading & path-traversal checks
 │   ├── .env.example
 │   └── package.json
-├── frontend/                 # Vite + React app
+├── frontend/                    # Vite + React mobile-first gallery
 │   ├── src/
-│   │   ├── App.jsx           # Health Demo UI
+│   │   ├── config/
+│   │   │   └── api.js           # Single API_BASE_URL helper (VITE_API_BASE_URL)
+│   │   ├── components/
+│   │   │   └── Lightbox.jsx     # Full-screen viewer (next/prev, swipe, download)
+│   │   ├── App.jsx              # Gallery grid, count badge, refresh & states
 │   │   ├── App.css
 │   │   └── main.jsx
 │   ├── index.html
-│   ├── vite.config.js        # host: "0.0.0.0" + optional /api proxy
+│   ├── vite.config.js           # server.host = true, server.port = 5173
 │   ├── .env.example
 │   └── package.json
 └── README.md
 ```
 
-## Running in Development (Two Terminals)
+## API Endpoints
 
-Install dependencies once in each package, then start them in separate terminals.
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/health` | Returns `{ status: "ok", timestamp, uptime }` |
+| `GET` | `/api/photos` | Lists `.jpg`, `.jpeg`, `.png`, `.webp`, `.gif` files (case-insensitive, skips hidden files) in `PHOTO_DIR`, sorted newest first. Returns `{ photoDir, count, photos: [{ name, url, size, mtimeMs }] }`. |
+| `GET` | `/api/photos/:filename` | Sanitizes with `path.basename()`, enforces path stays inside `PHOTO_DIR`, sets `Content-Type` and `Cache-Control`, and sends the image file. |
 
-### Terminal 1 — Backend
+## Running Backend on Android (Termux)
+
+1. Grant Termux access to shared storage (one-time setup):
+
+   ```bash
+   termux-setup-storage
+   ```
+
+2. Install dependencies inside `backend/`:
+
+   ```bash
+   cd backend
+   npm install
+   ```
+
+3. Start the backend pointing at your shared photo folder:
+
+   ```bash
+   PHOTO_DIR="$HOME/storage/shared/temp" HOST=0.0.0.0 PORT=4000 node src/server.js
+   ```
+
+   *(If `PHOTO_DIR` is omitted, it defaults to `path.join(os.homedir(), 'storage/shared/temp')`.)*
+
+### Backend Environment Variables (`backend/.env.example`)
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `4000` | Port to listen on |
+| `HOST` | `0.0.0.0` | Interface to bind (`0.0.0.0` allows hotspot clients) |
+| `PHOTO_DIR` | `$HOME/storage/shared/temp` | External folder containing trip photos (e.g. `/storage/emulated/0/temp`) |
+| `CORS_ORIGIN` | *(empty)* | Optional comma-separated allowed origins; when empty, request origins are reflected for local/LAN/hotspot use |
+
+## Running Frontend (Dev Mode)
+
+1. Copy `frontend/.env.example` to `frontend/.env.local` and update `VITE_API_BASE_URL` to your mobile hotspot host IP after switching back to the hotspot:
+
+   ```bash
+   cd frontend
+   cp .env.example .env.local
+   ```
+
+   Example `frontend/.env.local`:
+
+   ```env
+   VITE_API_BASE_URL=http://10.219.100.104:4000
+   ```
+
+   *(All `fetch()` calls and `<img src>` URLs read from `frontend/src/config/api.js`. Leave `VITE_API_BASE_URL` empty when serving the built frontend from the same origin as the API.)*
+
+2. Install dependencies and start Vite:
+
+   ```bash
+   npm install
+   npm run dev
+   ```
+
+   Vite runs with `server.host: true` and `server.port: 5173`, so devices on the hotspot can open `http://<host-ip>:5173`.
+
+## Running Backend & Frontend on Two Terminals (Desktop Dev)
+
+**Terminal 1 — Backend:**
 
 ```bash
 cd backend
 npm install
-npm run dev
+PHOTO_DIR="/path/to/your/photos" HOST=0.0.0.0 PORT=4000 node src/server.js
 ```
 
-The API binds to `0.0.0.0` on `process.env.PORT || 4000` and exposes:
-
-- `GET /api/health` → `{ "status": "ok", "timestamp": "...", "uptime": 12.34 }`
-
-Verify locally:
-
-```bash
-curl http://localhost:4000/api/health
-```
-
-Optional environment variables (see `backend/.env.example`):
-
-- `PORT` — defaults to `4000`.
-- `CORS_ORIGIN` — comma-separated list of allowed origins. When unset, request origins are reflected so local and LAN dev clients work out of the box.
-
-### Terminal 2 — Frontend
+**Terminal 2 — Frontend:**
 
 ```bash
 cd frontend
@@ -62,73 +119,50 @@ npm install
 npm run dev
 ```
 
-Vite binds to `0.0.0.0:5173`, printing both your local and LAN URLs:
+## Serving the Built Frontend Alongside the API (Single Process)
 
-- Local: `http://localhost:5173`
-- LAN: `http://<your-lan-ip>:5173`
+When you want family members to open a single URL (port `4000`):
 
-Open the page and click **Check Health** to call the backend API.
-
-## Configuring `VITE_API_BASE_URL`
-
-See `frontend/.env.example`. You can override the target API base URL in `frontend/.env.local` (or inline when running Vite):
-
-```bash
-# Direct URL to a backend on localhost or a specific LAN IP
-VITE_API_BASE_URL=http://192.168.1.50:4000
-
-# Or route through Vite's built-in /api dev proxy (or same-origin in production)
-VITE_API_BASE_URL=/api
-```
-
-When `VITE_API_BASE_URL` is **unset**:
-
-- In **development** (`npm run dev`), the app calls `http://<current-hostname>:4000/api/health` (or `https://` if served over HTTPS), which works on both `localhost` and LAN devices without extra config.
-- In **production builds** (`npm run build`), the app calls same-origin `/api/health`.
-
-## Serving a Built Frontend Alongside the API (Later)
-
-When you are ready to deploy or run everything as a single process, build the frontend and let Express serve the static bundle from `frontend/dist` alongside `/api`.
-
-1. Build the frontend:
+1. Build the frontend with an empty `VITE_API_BASE_URL` so it uses same-origin `/api/...`:
 
    ```bash
    cd frontend
-   npm run build
+   VITE_API_BASE_URL= npm run build
    ```
 
-   This generates `frontend/dist/` and defaults API calls to same-origin `/api`.
-
-2. Update `backend/src/app.js` to serve `frontend/dist` after your `/api` routes (and before the JSON 404 handler):
+2. Mount `frontend/dist` in `backend/src/app.js` after `/api` routes (before the JSON 404 handler):
 
    ```js
    import path from 'node:path';
    import { fileURLToPath } from 'node:url';
-   import express from 'express';
 
    const __dirname = path.dirname(fileURLToPath(import.meta.url));
    const frontendDist = path.resolve(__dirname, '../../frontend/dist');
 
-   // Keep API routes mounted first:
    app.use('/api', healthRouter);
+   app.use('/api', photosRouter);
 
-   // Return JSON 404 for unknown /api routes:
    app.use('/api', (req, res) => {
      res.status(404).json({ error: 'Not found', path: req.originalUrl });
    });
 
-   // Serve built frontend static assets and SPA fallback (Express 5 syntax):
    app.use(express.static(frontendDist));
    app.get('/{*splat}', (req, res) => {
      res.sendFile(path.join(frontendDist, 'index.html'));
    });
    ```
 
-3. Start only the backend:
+3. Run only the backend on port `4000`:
 
    ```bash
    cd backend
-   npm start
+   PHOTO_DIR="$HOME/storage/shared/temp" HOST=0.0.0.0 PORT=4000 node src/server.js
    ```
 
-   Both the UI and `/api/health` will then be served from `http://<host>:4000`.
+## Live Hotspot Verification Checklist (Run After Switching Back)
+
+1. Turn on the mobile hotspot and connect family devices.
+2. Start the backend in Termux with `PHOTO_DIR="$HOME/storage/shared/temp" HOST=0.0.0.0 PORT=4000 node src/server.js`.
+3. Update `VITE_API_BASE_URL` to the hotspot host IP shown in the startup log.
+4. Check `GET http://<hotspot-ip>:4000/api/health` and `GET http://<hotspot-ip>:4000/api/photos`.
+5. Open the gallery on a phone, tap **Refresh**, open a photo in the lightbox, and test next/prev navigation.

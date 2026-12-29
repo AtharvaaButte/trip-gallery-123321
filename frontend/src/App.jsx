@@ -1,123 +1,212 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import Lightbox from './components/Lightbox.jsx';
+import { API_BASE_URL, apiUrl, getPhotoUrl } from './config/api.js';
 
-function resolveHealthUrl() {
-  const configured = import.meta.env.VITE_API_BASE_URL?.trim();
-
-  if (configured) {
-    const normalized = configured.replace(/\/+$/, '');
-    if (normalized === '/api' || normalized.endsWith('/api')) {
-      return `${normalized}/health`;
-    }
-    return `${normalized}/api/health`;
-  }
-
-  // In production builds, default to same-origin /api.
-  // In local/LAN dev, default to port 4000 on the current hostname.
-  if (import.meta.env.DEV) {
-    const { protocol, hostname } = window.location;
-    return `${protocol}//${hostname}:4000/api/health`;
-  }
-
-  return '/api/health';
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-const STATUS_META = {
-  idle: { label: 'Not Checked', className: 'badge-idle' },
-  loading: { label: 'Checking...', className: 'badge-loading' },
-  ok: { label: 'Healthy', className: 'badge-ok' },
-  error: { label: 'Error', className: 'badge-error' },
-};
+function formatShortDate(mtimeMs) {
+  if (!Number.isFinite(mtimeMs)) return '';
+  return new Date(mtimeMs).toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+  });
+}
 
 export default function App() {
-  const [status, setStatus] = useState('idle');
-  const [data, setData] = useState(null);
+  const [photos, setPhotos] = useState([]);
+  const [count, setCount] = useState(0);
+  const [photoDir, setPhotoDir] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
-  const [checkedAt, setCheckedAt] = useState(null);
+  const [selectedIndex, setSelectedIndex] = useState(null);
 
-  const healthUrl = resolveHealthUrl();
-  const badge = STATUS_META[status];
+  const photosEndpoint = apiUrl('/api/photos');
 
-  async function handleCheckHealth() {
-    setStatus('loading');
-    setError(null);
-
-    try {
-      const response = await fetch(healthUrl, {
-        headers: { Accept: 'application/json' },
-      });
-
-      const contentType = response.headers.get('content-type') || '';
-      const payload = contentType.includes('application/json')
-        ? await response.json()
-        : await response.text();
-
-      if (!response.ok) {
-        const message =
-          typeof payload === 'object' && payload !== null && payload.error
-            ? `${response.status} ${response.statusText}: ${payload.error}`
-            : `Request failed with status ${response.status} ${response.statusText}`;
-        throw new Error(message);
+  const fetchPhotos = useCallback(
+    async ({ isRefresh = false } = {}) => {
+      if (isRefresh) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
       }
+      setError(null);
 
-      setData(payload);
-      setStatus('ok');
-      setCheckedAt(new Date().toLocaleTimeString());
-    } catch (err) {
-      setData(null);
-      setStatus('error');
-      setError(err instanceof Error ? err.message : 'Unable to reach backend API.');
-      setCheckedAt(new Date().toLocaleTimeString());
-    }
-  }
+      try {
+        const response = await fetch(photosEndpoint, {
+          headers: { Accept: 'application/json' },
+          cache: 'no-store',
+        });
+
+        const contentType = response.headers.get('content-type') || '';
+        const payload = contentType.includes('application/json')
+          ? await response.json()
+          : null;
+
+        if (!response.ok) {
+          const message =
+            payload?.error || `Request failed with status ${response.status} ${response.statusText}`;
+          throw new Error(message);
+        }
+
+        const list = Array.isArray(payload?.photos) ? payload.photos : [];
+        setPhotos(list);
+        setCount(typeof payload?.count === 'number' ? payload.count : list.length);
+        setPhotoDir(typeof payload?.photoDir === 'string' ? payload.photoDir : '');
+        setSelectedIndex((current) =>
+          current !== null && current >= list.length ? null : current,
+        );
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Could not load photos from the hotspot server.',
+        );
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [photosEndpoint],
+  );
+
+  useEffect(() => {
+    fetchPhotos();
+  }, [fetchPhotos]);
+
+  const isBusy = loading || refreshing;
 
   return (
-    <main className="page">
-      <section className="card" aria-labelledby="app-title">
-        <header className="card-header">
-          <div>
-            <p className="eyebrow">Trip Gallery</p>
-            <h1 id="app-title">API Health Demo</h1>
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="topbar-inner">
+          <div className="brand">
+            <h1 className="brand-title">Trip Gallery</h1>
+            <span className="count-badge" aria-live="polite">
+              {loading ? 'Loading...' : `${count} ${count === 1 ? 'photo' : 'photos'}`}
+            </span>
           </div>
-          <span className={`badge ${badge.className}`} role="status" aria-live="polite">
-            <span className="dot" aria-hidden="true" />
-            {badge.label}
-          </span>
-        </header>
 
-        <div className="endpoint-row">
-          <span className="endpoint-label">Endpoint</span>
-          <code className="endpoint-url">{healthUrl}</code>
-        </div>
-
-        <div className="actions">
           <button
             type="button"
-            className="btn-primary"
-            onClick={handleCheckHealth}
-            disabled={status === 'loading'}
+            className="refresh-btn"
+            onClick={() => fetchPhotos({ isRefresh: true })}
+            disabled={isBusy}
           >
-            {status === 'loading' ? 'Checking...' : 'Check Health'}
+            <span className={`refresh-icon ${isBusy ? 'spin' : ''}`} aria-hidden="true">
+              ↻
+            </span>
+            {refreshing ? 'Refreshing' : 'Refresh'}
           </button>
-          {checkedAt && <span className="meta">Last checked at {checkedAt}</span>}
         </div>
+      </header>
 
+      <main className="main-content">
         {error && (
-          <div className="panel panel-error" role="alert">
-            <h2>Request Failed</h2>
-            <p>{error}</p>
-            <p className="hint">
-              Make sure the backend is running on port 4000 and accessible from this device.
+          <div className="state-card state-error" role="alert">
+            <h2>Unable to load photos</h2>
+            <p className="state-message">{error}</p>
+            <p className="state-hint">
+              Make sure you are connected to the hotspot and the backend is running at{' '}
+              <code>{API_BASE_URL || window.location.origin}</code>.
             </p>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => fetchPhotos({ isRefresh: photos.length > 0 })}
+              disabled={isBusy}
+            >
+              Try Again
+            </button>
           </div>
         )}
 
-        <div className="panel panel-json">
-          <h2>Response JSON</h2>
-          <pre>
-            <code>{data ? JSON.stringify(data, null, 2) : '// Click "Check Health" to fetch /api/health'}</code>
-          </pre>
-        </div>
-      </section>
-    </main>
+        {loading && photos.length === 0 && (
+          <div className="gallery-grid" aria-label="Loading photos" aria-busy="true">
+            {Array.from({ length: 8 }).map((_, idx) => (
+              <div key={idx} className="skeleton-card" />
+            ))}
+          </div>
+        )}
+
+        {!loading && !error && photos.length === 0 && (
+          <div className="state-card">
+            <div className="empty-icon" aria-hidden="true">
+              🖼️
+            </div>
+            <h2>No photos yet</h2>
+            <p className="state-message">
+              Add <code>.jpg</code>, <code>.png</code>, <code>.webp</code>, or <code>.gif</code>{' '}
+              files to the shared folder and tap Refresh.
+            </p>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => fetchPhotos({ isRefresh: true })}
+              disabled={isBusy}
+            >
+              Refresh Gallery
+            </button>
+          </div>
+        )}
+
+        {photos.length > 0 && (
+          <section className="gallery-grid" aria-label="Trip photos">
+            {photos.map((photo, index) => (
+              <button
+                key={photo.name}
+                type="button"
+                className="photo-card"
+                onClick={() => setSelectedIndex(index)}
+                aria-label={`Open ${photo.name}`}
+              >
+                <div className="photo-frame">
+                  <img
+                    src={getPhotoUrl(photo)}
+                    alt={photo.name}
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </div>
+                <div className="photo-caption">
+                  <span className="photo-name">{photo.name}</span>
+                  <span className="photo-meta">
+                    {[formatShortDate(photo.mtimeMs), formatBytes(photo.size)]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                </div>
+              </button>
+            ))}
+          </section>
+        )}
+      </main>
+
+      <footer className="footer">
+        <p>
+          Offline hotspot gallery
+          {photoDir && (
+            <>
+              {' · '}
+              <code title={photoDir}>{photoDir}</code>
+            </>
+          )}
+        </p>
+      </footer>
+
+      {selectedIndex !== null && (
+        <Lightbox
+          photos={photos}
+          index={selectedIndex}
+          onClose={() => setSelectedIndex(null)}
+          onNavigate={setSelectedIndex}
+        />
+      )}
+    </div>
   );
 }
