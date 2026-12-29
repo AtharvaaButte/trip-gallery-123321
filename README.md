@@ -85,6 +85,8 @@ trip-gallery/
 | `GET` | `/api/photos/:id/thumb` | Serves cached thumbnail from `backend/cache/thumbs/` (or original fallback). |
 | `POST` | `/api/admin/auth` | Verifies `{ pin }` against `ADMIN_PIN` (constant-time compare) and returns a short-lived HMAC-signed `{ token, expiresAt }`. Returns `503` if `ADMIN_PIN` is unset. |
 | `GET` | `/api/admin/summary` | *(Admin auth required)* Returns `{ total, byBucket, byDay, bySpot }` counts from SQLite. |
+| `GET` | `/api/admin/health` | *(Admin auth required)* Returns `{ photoCount, freeBytes, totalBytes, lowStorage, thresholdBytes, supported }` via `fs.statfs` on `PHOTO_DIR` (graceful fallback if unsupported). |
+| `PATCH` | `/api/photos/bulk-spot` | *(Admin auth required)* Updates `{ photoIds, spot }` keeping each photo in its existing `day_key` folder, moving files safely into `<dayKey>/<spot-slug>/` (or `unsorted/<dayKey>/` when blank), updating SQLite in a transaction, and invalidating cached thumbnails. |
 | `POST` | `/api/photos/move` | *(Admin auth required)* Moves `{ photoIds, targetDay, targetSpot? }` safely between `<PHOTO_DIR>/<dayKey>/<spot-slug>/` and `<PHOTO_DIR>/unsorted/<dayKey>/`, deduplicates filenames, updates SQLite inside a transaction (rolling back moved files on DB error), invalidates cached thumbnails, and returns `{ movedCount, items, errors }`. |
 | `DELETE` | `/api/photos/:id` | *(Admin auth required)* Deletes a single photo row from SQLite, removes its file from `PHOTO_DIR` (path-traversal guarded; missing files ignored gracefully), and clears its cached thumbnail. |
 | `POST` | `/api/photos/delete` | *(Admin auth required)* Bulk-deletes `{ photoIds: number[] }` inside a SQLite transaction, removes files safely from `PHOTO_DIR`, clears cached thumbnails, and returns `{ deletedCount, deletedIds, errors }`. |
@@ -133,6 +135,7 @@ curl -X POST http://<host>:4000/api/photos \
 | `PHOTO_DIR` | `$HOME/storage/shared/TripGallery/temp` | Root media directory |
 | `DB_PATH` | `backend/data/gallery.db` | SQLite database file path |
 | `MAX_UPLOAD_MB` | `25` | Per-file upload limit in MB |
+| `LOW_STORAGE_MB` | `500` | Minimum free disk space threshold (MB); `POST /api/photos` returns HTTP `507` when free space drops below this |
 | `ADMIN_PIN` | *(empty — disabled)* | PIN required for Admin mode (`POST /api/admin/auth`, `GET /api/admin/summary`, `POST /api/photos/move`). Fails closed with `503` when empty. |
 | `CORS_ORIGIN` | *(empty)* | Comma-separated allowed origins (reflects request origin when empty) |
 

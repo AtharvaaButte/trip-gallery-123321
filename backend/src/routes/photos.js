@@ -19,6 +19,8 @@ import {
   cleanupFiles,
   ensurePhotoDir,
   ensureStagingDir,
+  getDiskSpaceStats,
+  getLowStorageMb,
   getMaxUploadBytes,
   getMaxUploadMb,
   getUniqueFilename,
@@ -133,7 +135,21 @@ router.get('/photos', (req, res, next) => {
   }
 });
 
-router.post('/photos', (req, res, next) => {
+router.post('/photos', async (req, res, next) => {
+  try {
+    const disk = await getDiskSpaceStats();
+    if (disk.supported && disk.lowStorage) {
+      return res.status(507).json({
+        error: `Hotspot phone storage is low (below ${getLowStorageMb()} MB free). Free space before uploading.`,
+        code: 'INSUFFICIENT_STORAGE',
+        freeBytes: disk.freeBytes,
+        thresholdBytes: disk.thresholdBytes,
+      });
+    }
+  } catch {
+    // Do not block uploads if statfs probing unexpectedly fails.
+  }
+
   const upload = createUploadMiddleware();
 
   upload(req, res, async (err) => {
@@ -269,6 +285,149 @@ router.post('/photos', (req, res, next) => {
       return next(moveErr);
     }
   });
+});
+
+router.patch('/photos/bulk-spot', requireAdmin, async (req, res, next) => {
+  const rawIds = req.body?.photoIds;
+  const rawSpot = typeof req.body?.spot === 'string' ? req.body.spot : '';
+
+  if (!Array.isArray(rawIds) || rawIds.length === 0) {
+    return res.status(400).json({ error: 'photoIds must be a non-empty array of photo IDs.' });
+  }
+
+  const seenIds = new Set();
+  const photoIds = [];
+  const errors = [];
+
+  for (const rawId of rawIds) {
+    const parsed = Number(rawId);
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      errors.push({ photoId: rawId, error: 'Invalid photo ID.' });
+      continue;
+    }
+    if (!seenIds.has(parsed)) {
+      seenIds.add(parsed);
+      photoIds.push(parsed);
+    }
+  }
+
+  if (photoIds.length === 0) {
+    return res.status(400).json({
+      error: 'No valid photo IDs provided.',
+      updatedCount: 0,
+      items: [],
+      errors,
+    });
+  }
+
+  const photoDir = await ensurePhotoDir();
+  const reservedByDir = new Map();
+  const movedDiskOps = [];
+  const dbUpdates = [];
+
+  for (const id of photoIds) {
+    const photo = getPhotoById(id);
+    if (!photo) {
+      errors.push({ photoId: id, error: 'Photo not found.' });
+      continue;
+    }
+
+    const resolved = await resolveSafeRelativePhotoPath(photo.relativePath);
+    if (resolved.error) {
+      errors.push({ photoId: id, error: resolved.error });
+      continue;
+    }
+
+    const { spot, bucket, relativeDir } = buildUploadTarget(photo.dayKey, rawSpot);
+    const currentDir = path.posix.dirname(photo.relativePath);
+    const sameDirectory = currentDir === relativeDir;
+
+    if (!reservedByDir.has(relativeDir)) {
+      reservedByDir.set(relativeDir, new Set());
+    }
+    const reservedNames = reservedByDir.get(relativeDir);
+
+    if (sameDirectory) {
+      reservedNames.add(photo.filename.toLowerCase());
+      dbUpdates.push({
+        id: photo.id,
+        dayKey: photo.dayKey,
+        spot,
+        bucket,
+        filename: photo.filename,
+        relativePath: photo.relativePath,
+        sizeBytes: resolved.size,
+        mtimeMs: resolved.mtimeMs,
+      });
+      continue;
+    }
+
+    try {
+      const destDir = path.join(photoDir, ...relativeDir.split('/'));
+      await fs.mkdir(destDir, { recursive: true });
+
+      const finalName = await getUniqueFilename(destDir, photo.filename, reservedNames);
+      const destPath = path.join(destDir, finalName);
+
+      await moveFileSafely(resolved.filePath, destPath);
+      movedDiskOps.push({
+        photoId: photo.id,
+        sourcePath: resolved.filePath,
+        destPath,
+      });
+
+      const destStats = await fs.stat(destPath);
+      const newRelativePath = toPosixRelative(photoDir, destPath);
+
+      dbUpdates.push({
+        id: photo.id,
+        dayKey: photo.dayKey,
+        spot,
+        bucket,
+        filename: finalName,
+        relativePath: newRelativePath,
+        sizeBytes: destStats.size,
+        mtimeMs: destStats.mtimeMs,
+      });
+    } catch (moveErr) {
+      errors.push({
+        photoId: id,
+        error: moveErr?.message || 'Failed to rename spot folder for photo.',
+      });
+    }
+  }
+
+  if (dbUpdates.length === 0) {
+    return res.status(errors.length > 0 ? 404 : 200).json({
+      updatedCount: 0,
+      items: [],
+      errors,
+    });
+  }
+
+  try {
+    const items = applyPhotoMovesTransaction(dbUpdates);
+    await Promise.all(movedDiskOps.map((op) => invalidateThumbnail(op.photoId)));
+
+    return res.status(200).json({
+      updatedCount: items.length,
+      items,
+      errors,
+    });
+  } catch (dbErr) {
+    for (let i = movedDiskOps.length - 1; i >= 0; i -= 1) {
+      const op = movedDiskOps[i];
+      try {
+        await moveFileSafely(op.destPath, op.sourcePath);
+      } catch (rollbackErr) {
+        console.error(
+          `Failed to roll back moved file ${op.destPath} -> ${op.sourcePath}:`,
+          rollbackErr,
+        );
+      }
+    }
+    return next(dbErr);
+  }
 });
 
 router.post('/photos/move', requireAdmin, async (req, res, next) => {

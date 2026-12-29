@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ITINERARY, getSpotsForDay } from '../../../shared/itinerary.js';
 import { apiUrl } from '../config/api.js';
-import { IconUpload, IconX } from './Icons.jsx';
+import { IconCheck, IconUpload, IconX } from './Icons.jsx';
 
 const ALLOWED_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
 const ALLOWED_MIME_TYPES = new Set([
@@ -37,6 +37,66 @@ function makeItemId(file) {
   return `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function uploadSingleFile({ url, file, uploaderName, dayKey, spot, onProgress, onXhr }) {
+  return new Promise((resolve) => {
+    const formData = new FormData();
+    formData.append('uploaderName', uploaderName);
+    formData.append('dayKey', dayKey);
+    if (spot) {
+      formData.append('spot', spot);
+    }
+    formData.append('photos', file);
+
+    const xhr = new XMLHttpRequest();
+    onXhr?.(xhr);
+    xhr.open('POST', url);
+    xhr.setRequestHeader('Accept', 'application/json');
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        onProgress?.(Math.round((event.loaded / event.total) * 100));
+      }
+    };
+
+    xhr.onabort = () => {
+      resolve({ ok: false, aborted: true, error: 'Paused' });
+    };
+
+    xhr.onerror = () => {
+      resolve({
+        ok: false,
+        networkError: true,
+        status: 0,
+        error: 'Connection dropped',
+      });
+    };
+
+    xhr.onload = () => {
+      let payload = null;
+      try {
+        payload = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        payload = null;
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve({ ok: true, status: xhr.status, payload });
+        return;
+      }
+
+      resolve({
+        ok: false,
+        status: xhr.status,
+        lowStorage: xhr.status === 507,
+        error:
+          payload?.error || `Upload failed (${xhr.status})`,
+      });
+    };
+
+    xhr.send(formData);
+  });
+}
+
 export default function UploadSheet({
   open,
   uploaderName,
@@ -48,16 +108,18 @@ export default function UploadSheet({
 }) {
   const fileInputRef = useRef(null);
   const itemsRef = useRef([]);
+  const activeXhrRef = useRef(null);
+  const cancelRequestedRef = useRef(false);
 
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(uploaderName || '');
   const [dayKey, setDayKey] = useState(defaultDayKey);
   const [selectedSpot, setSelectedSpot] = useState('');
   const [customSpot, setCustomSpot] = useState('');
+  // Each item: { id, file, previewUrl, status: 'queued'|'uploading'|'done'|'failed', progress, error }
   const [items, setItems] = useState([]);
   const [skippedNotes, setSkippedNotes] = useState([]);
   const [uploading, setUploading] = useState(false);
-  const [progress, setProgress] = useState(0);
   const [feedback, setFeedback] = useState(null);
 
   const presetSpots = getSpotsForDay(dayKey);
@@ -65,12 +127,21 @@ export default function UploadSheet({
     dayKey === 'extras' || selectedSpot === CUSTOM_SPOT_OPTION;
   const resolvedSpot = isCustomSpotActive ? customSpot.trim() : selectedSpot.trim();
 
+  const doneCount = items.filter((item) => item.status === 'done').length;
+  const failedCount = items.filter((item) => item.status === 'failed').length;
+  const pendingItems = items.filter((item) => item.status !== 'done');
+  const pendingCount = pendingItems.length;
+  const totalBytes = items.reduce((sum, item) => sum + (item.file.size || 0), 0);
+
   useEffect(() => {
     itemsRef.current = items;
   }, [items]);
 
   useEffect(() => {
     return () => {
+      if (activeXhrRef.current) {
+        activeXhrRef.current.abort();
+      }
       for (const item of itemsRef.current) {
         URL.revokeObjectURL(item.previewUrl);
       }
@@ -82,7 +153,7 @@ export default function UploadSheet({
     setNameDraft(uploaderName || '');
     setEditingName(!uploaderName);
     setFeedback(null);
-    if (defaultDayKey) {
+    if (defaultDayKey && itemsRef.current.length === 0) {
       setDayKey(defaultDayKey);
     }
 
@@ -103,6 +174,10 @@ export default function UploadSheet({
   }, [defaultDayKey, onClose, open, uploaderName, uploading]);
 
   if (!open) return null;
+
+  function patchItem(id, patch) {
+    setItems((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  }
 
   function handleDayChange(event) {
     setDayKey(event.target.value);
@@ -142,6 +217,9 @@ export default function UploadSheet({
         id: makeItemId(file),
         file,
         previewUrl: URL.createObjectURL(file),
+        status: 'queued',
+        progress: 0,
+        error: null,
       });
     }
 
@@ -159,7 +237,7 @@ export default function UploadSheet({
             : 'No valid photos selected',
         message:
           accepted.length > 0
-            ? `${accepted.length} valid ${accepted.length === 1 ? 'photo is' : 'photos are'} ready.`
+            ? `${accepted.length} valid ${accepted.length === 1 ? 'photo is' : 'photos are'} queued.`
             : 'Choose JPG, PNG, WebP, or GIF images.',
         details: rejected,
       });
@@ -171,15 +249,38 @@ export default function UploadSheet({
   function handleRemoveItem(id) {
     setItems((prev) => {
       const target = prev.find((item) => item.id === id);
-      if (target) {
+      if (target && target.status !== 'uploading') {
         URL.revokeObjectURL(target.previewUrl);
+        return prev.filter((item) => item.id !== id);
       }
-      return prev.filter((item) => item.id !== id);
+      return prev;
     });
   }
 
-  function handleUpload() {
-    if (items.length === 0 || uploading) return;
+  function clearFinishedAndClose() {
+    for (const item of itemsRef.current) {
+      URL.revokeObjectURL(item.previewUrl);
+    }
+    setItems([]);
+    setSkippedNotes([]);
+    setFeedback(null);
+    onClose();
+  }
+
+  function handleCancelOrPause() {
+    if (uploading) {
+      cancelRequestedRef.current = true;
+      activeXhrRef.current?.abort();
+      return;
+    }
+    onClose();
+  }
+
+  async function runQueue() {
+    if (uploading) return;
+
+    const queue = itemsRef.current.filter((item) => item.status !== 'done');
+    if (queue.length === 0) return;
 
     const cleanName = (editingName ? nameDraft : uploaderName).trim().slice(0, 50);
     if (!cleanName) {
@@ -197,105 +298,171 @@ export default function UploadSheet({
     }
 
     const uploadUrl = apiUrl('/api/photos');
-    const formData = new FormData();
-    formData.append('uploaderName', cleanName);
-    formData.append('dayKey', dayKey);
-    if (resolvedSpot) {
-      formData.append('spot', resolvedSpot);
-    }
-    for (const item of items) {
-      formData.append('photos', item.file);
-    }
-
     const batchSkipped = [...skippedNotes];
+    const totalToRun = queue.length;
+    const alreadyDone = itemsRef.current.length - totalToRun;
+
+    cancelRequestedRef.current = false;
     setUploading(true);
-    setProgress(0);
     setFeedback(null);
 
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', uploadUrl);
-    xhr.setRequestHeader('Accept', 'application/json');
+    let runSucceeded = 0;
+    let runFailed = 0;
+    let pausedByNetwork = false;
+    let pausedByStorage = false;
+    let pausedByUser = false;
 
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && event.total > 0) {
-        const pct = Math.round((event.loaded / event.total) * 100);
-        setProgress(pct);
-        onNotify?.({
-          type: 'progress',
-          message: `Uploading ${items.length} ${items.length === 1 ? 'photo' : 'photos'} (${pct}%)`,
-          progress: pct,
-          dismissible: false,
-        });
+    for (let i = 0; i < queue.length; i += 1) {
+      if (cancelRequestedRef.current) {
+        pausedByUser = true;
+        break;
       }
-    };
 
-    xhr.onerror = () => {
-      setUploading(false);
-      setProgress(0);
-      setFeedback({
-        type: 'error',
-        title: 'Upload failed',
-        message: 'Could not reach the hotspot server. Please check your connection and retry.',
-      });
+      const current = queue[i];
+      const overallIndex = alreadyDone + i + 1;
+      const overallTotal = itemsRef.current.length;
+
+      patchItem(current.id, { status: 'uploading', progress: 0, error: null });
       onNotify?.({
-        type: 'reconnecting',
-        message: 'Reconnecting to hotspot...',
+        type: 'progress',
+        message: `Uploading ${overallIndex} of ${overallTotal}...`,
+        progress: Math.round(((overallIndex - 1) / Math.max(1, overallTotal)) * 100),
+        dismissible: false,
       });
-    };
 
-    xhr.onload = () => {
-      setUploading(false);
+      const result = await uploadSingleFile({
+        url: uploadUrl,
+        file: current.file,
+        uploaderName: cleanName,
+        dayKey,
+        spot: resolvedSpot,
+        onXhr: (xhr) => {
+          activeXhrRef.current = xhr;
+        },
+        onProgress: (pct) => {
+          patchItem(current.id, { progress: pct });
+          const combined = Math.round(
+            (((overallIndex - 1) + pct / 100) / Math.max(1, overallTotal)) * 100,
+          );
+          onNotify?.({
+            type: 'progress',
+            message: `Uploading ${overallIndex} of ${overallTotal} (${pct}%)`,
+            progress: combined,
+            dismissible: false,
+          });
+        },
+      });
 
-      let payload = null;
-      try {
-        payload = xhr.responseText ? JSON.parse(xhr.responseText) : null;
-      } catch {
-        payload = null;
+      activeXhrRef.current = null;
+
+      if (result.ok) {
+        runSucceeded += 1;
+        patchItem(current.id, { status: 'done', progress: 100, error: null });
+        continue;
       }
 
-      if (xhr.status >= 200 && xhr.status < 300) {
-        const uploadedCount =
-          typeof payload?.uploadedCount === 'number' ? payload.uploadedCount : items.length;
+      if (result.aborted) {
+        pausedByUser = true;
+        patchItem(current.id, { status: 'queued', progress: 0, error: null });
+        break;
+      }
 
-        for (const item of items) {
-          URL.revokeObjectURL(item.previewUrl);
-        }
-        setItems([]);
-        setSkippedNotes([]);
-        setProgress(0);
+      runFailed += 1;
+      patchItem(current.id, {
+        status: 'failed',
+        progress: 0,
+        error: result.error || 'Failed',
+      });
 
-        const dest = resolvedSpot || 'Unsorted';
+      if (result.lowStorage) {
+        pausedByStorage = true;
         onNotify?.({
-          type: batchSkipped.length > 0 ? 'warning' : 'success',
-          message:
-            batchSkipped.length > 0
-              ? `Uploaded ${uploadedCount} to ${dest} (${batchSkipped.length} skipped).`
-              : `Uploaded ${uploadedCount} ${uploadedCount === 1 ? 'photo' : 'photos'} to ${dest}.`,
+          type: 'error',
+          message: 'Hotspot phone storage is nearly full — ask Admin to clear space',
         });
-
-        onUploaded?.();
-        onClose();
-        return;
+        break;
       }
 
-      setProgress(0);
+      if (result.networkError) {
+        pausedByNetwork = true;
+        onNotify?.({
+          type: 'reconnecting',
+          message: 'Reconnecting to hotspot...',
+        });
+        break;
+      }
+    }
+
+    setUploading(false);
+
+    if (runSucceeded > 0) {
+      onUploaded?.();
+    }
+
+    const totalDoneNow = alreadyDone + runSucceeded;
+    const totalItemsNow = itemsRef.current.length;
+    const remainingNow = totalItemsNow - totalDoneNow;
+    const dest = resolvedSpot || 'Unsorted';
+
+    if (remainingNow === 0) {
+      setFeedback(null);
+      onNotify?.({
+        type: batchSkipped.length > 0 ? 'warning' : 'success',
+        message:
+          batchSkipped.length > 0
+            ? `Uploaded ${totalDoneNow} to ${dest} (${batchSkipped.length} skipped).`
+            : `Uploaded ${totalDoneNow} ${totalDoneNow === 1 ? 'photo' : 'photos'} to ${dest}.`,
+      });
+      clearFinishedAndClose();
+      return;
+    }
+
+    if (pausedByStorage) {
       setFeedback({
         type: 'error',
-        title:
-          xhr.status === 413
-            ? 'File too large'
-            : xhr.status === 415
-              ? 'Unsupported format'
-              : 'Upload failed',
-        message:
-          payload?.error || `Upload failed with status ${xhr.status} ${xhr.statusText}`.trim(),
+        title: 'Hotspot storage nearly full',
+        message: `${totalDoneNow} uploaded, ${remainingNow} paused. Ask Admin to clear space, then tap Retry remaining.`,
       });
-    };
+      return;
+    }
 
-    xhr.send(formData);
+    if (pausedByNetwork) {
+      setFeedback({
+        type: 'partial',
+        title: 'Upload paused — hotspot disconnected',
+        message: `${totalDoneNow} saved, ${remainingNow} waiting. Reconnect and tap Retry remaining.`,
+      });
+      return;
+    }
+
+    if (pausedByUser) {
+      setFeedback({
+        type: 'partial',
+        title: 'Upload paused',
+        message: `${totalDoneNow} saved, ${remainingNow} remaining. Tap Retry remaining whenever you're ready.`,
+      });
+      return;
+    }
+
+    setFeedback({
+      type: 'partial',
+      title: `${totalDoneNow} uploaded, ${runFailed} failed`,
+      message: 'Already-uploaded photos are saved. Tap Retry remaining for unfinished files.',
+    });
   }
 
-  const totalBytes = items.reduce((sum, item) => sum + (item.file.size || 0), 0);
+  const isRetryState = !uploading && pendingCount > 0 && (doneCount > 0 || failedCount > 0);
+  const overallProgress =
+    items.length > 0
+      ? Math.round(
+          (items.reduce(
+            (acc, item) => acc + (item.status === 'done' ? 100 : item.progress),
+            0,
+          ) /
+            (items.length * 100)) *
+            100,
+        )
+      : 0;
 
   return (
     <div
@@ -314,14 +481,13 @@ export default function UploadSheet({
               Upload Photos
             </h2>
             <p className="sheet-subtitle">
-              Add memories to the shared family album
+              One photo at a time to stay gentle on the hotspot
             </p>
           </div>
           <button
             type="button"
             className="icon-btn-subtle"
-            onClick={onClose}
-            disabled={uploading}
+            onClick={handleCancelOrPause}
             aria-label="Close upload sheet"
           >
             <IconX size={18} />
@@ -490,37 +656,69 @@ export default function UploadSheet({
             <div className="sheet-preview-section">
               <div className="sheet-preview-meta">
                 <span>
-                  {items.length} selected · {formatBytes(totalBytes)}
+                  {doneCount > 0
+                    ? `${doneCount} done · ${pendingCount} remaining`
+                    : `${items.length} queued · ${formatBytes(totalBytes)}`}
                 </span>
                 <span>
                   {dayKey} / {resolvedSpot || 'Unsorted'}
                 </span>
               </div>
-              <div className="sheet-preview-grid" aria-label="Selected photos">
+
+              {(uploading || doneCount > 0) && (
+                <div className="sheet-progress" aria-live="polite">
+                  <div className="bar-progress-track">
+                    <div
+                      className="bar-progress-fill"
+                      style={{ width: `${overallProgress}%` }}
+                    />
+                  </div>
+                  <span className="bar-progress-text">{overallProgress}%</span>
+                </div>
+              )}
+
+              <div className="sheet-preview-grid" aria-label="Upload queue">
                 {items.map((item) => (
-                  <div key={item.id} className="preview-tile">
+                  <div
+                    key={item.id}
+                    className={`preview-tile preview-status-${item.status}`}
+                  >
                     <img src={item.previewUrl} alt={item.file.name} />
-                    <button
-                      type="button"
-                      className="preview-remove"
-                      onClick={() => handleRemoveItem(item.id)}
-                      disabled={uploading}
-                      aria-label={`Remove ${item.file.name}`}
-                    >
-                      <IconX size={13} />
-                    </button>
+
+                    {item.status === 'uploading' && (
+                      <span className="preview-status-badge is-uploading">
+                        {item.progress}%
+                      </span>
+                    )}
+                    {item.status === 'done' && (
+                      <span className="preview-status-badge is-done" aria-label="Uploaded">
+                        <IconCheck size={11} />
+                      </span>
+                    )}
+                    {item.status === 'failed' && (
+                      <span className="preview-status-badge is-failed">
+                        Failed
+                      </span>
+                    )}
+                    {item.status === 'queued' && (uploading || doneCount > 0 || failedCount > 0) && (
+                      <span className="preview-status-badge is-queued">
+                        Queued
+                      </span>
+                    )}
+
+                    {item.status !== 'uploading' && item.status !== 'done' && (
+                      <button
+                        type="button"
+                        className="preview-remove"
+                        onClick={() => handleRemoveItem(item.id)}
+                        aria-label={`Remove ${item.file.name}`}
+                      >
+                        <IconX size={13} />
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>
-            </div>
-          )}
-
-          {uploading && (
-            <div className="sheet-progress" aria-live="polite">
-              <div className="bar-progress-track">
-                <div className="bar-progress-fill" style={{ width: `${progress}%` }} />
-              </div>
-              <span className="bar-progress-text">{progress}%</span>
             </div>
           )}
         </div>
@@ -530,22 +728,23 @@ export default function UploadSheet({
           <button
             type="button"
             className="btn-ghost"
-            onClick={onClose}
-            disabled={uploading}
+            onClick={handleCancelOrPause}
           >
-            Cancel
+            {uploading ? 'Pause' : 'Cancel'}
           </button>
           <button
             type="button"
             className="btn-primary sheet-submit-btn"
-            onClick={handleUpload}
-            disabled={uploading || items.length === 0}
+            onClick={runQueue}
+            disabled={uploading || pendingCount === 0}
           >
             {uploading
-              ? `Uploading (${progress}%)`
-              : items.length > 0
-                ? `Upload ${items.length} ${items.length === 1 ? 'Photo' : 'Photos'}`
-                : 'Upload'}
+              ? `Uploading (${overallProgress}%)`
+              : isRetryState
+                ? `Retry remaining (${pendingCount})`
+                : pendingCount > 0
+                  ? `Upload ${pendingCount} ${pendingCount === 1 ? 'Photo' : 'Photos'}`
+                  : 'Upload'}
           </button>
         </div>
       </div>

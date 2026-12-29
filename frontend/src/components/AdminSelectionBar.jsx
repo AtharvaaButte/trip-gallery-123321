@@ -11,15 +11,18 @@ export default function AdminSelectionBar({
   onClearSelection,
   onLock,
   onMoved,
+  onSpotRenamed,
   onDeleted,
   onUnauthorized,
 }) {
   const [targetDay, setTargetDay] = useState('day_0');
   const [selectedSpot, setSelectedSpot] = useState('');
   const [customSpot, setCustomSpot] = useState('');
-  const [busyAction, setBusyAction] = useState(null); // 'move' | 'delete' | null
+  const [busyAction, setBusyAction] = useState(null); // 'move' | 'rename' | 'delete' | null
   const [actionError, setActionError] = useState(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [renameModalOpen, setRenameModalOpen] = useState(false);
+  const [renameValue, setRenameValue] = useState('');
 
   const presetSpots = getSpotsForDay(targetDay);
   const isCustomSpotActive =
@@ -77,6 +80,58 @@ export default function AdminSelectionBar({
       });
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Unable to move selected photos.');
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleConfirmRename(event) {
+    event?.preventDefault();
+    if (selectedIds.length === 0 || isBusy) return;
+
+    const nextSpot = renameValue.trim();
+    setBusyAction('rename');
+    setActionError(null);
+
+    try {
+      const response = await fetch(apiUrl('/api/photos/bulk-spot'), {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          photoIds: selectedIds,
+          spot: nextSpot,
+        }),
+      });
+
+      const contentType = response.headers.get('content-type') || '';
+      const payload = contentType.includes('application/json')
+        ? await response.json()
+        : null;
+
+      if (response.status === 401 || response.status === 503) {
+        setRenameModalOpen(false);
+        onUnauthorized?.(payload?.error || 'Session expired. Please unlock again.');
+        return;
+      }
+
+      if (!response.ok) {
+        throw new Error(payload?.error || `Rename failed (${response.status})`);
+      }
+
+      setRenameModalOpen(false);
+      setRenameValue('');
+      onSpotRenamed?.({
+        updatedCount: typeof payload?.updatedCount === 'number' ? payload.updatedCount : 0,
+        errors: Array.isArray(payload?.errors) ? payload.errors : [],
+        spot: nextSpot || 'Unsorted',
+      });
+    } catch (err) {
+      setRenameModalOpen(false);
+      setActionError(err instanceof Error ? err.message : 'Unable to rename spot.');
     } finally {
       setBusyAction(null);
     }
@@ -204,7 +259,7 @@ export default function AdminSelectionBar({
               />
             )}
 
-            <div className="admin-action-buttons">
+            <div className="admin-action-buttons-3">
               <button
                 type="button"
                 className="btn-primary bar-btn"
@@ -212,6 +267,17 @@ export default function AdminSelectionBar({
                 disabled={isBusy || selectedIds.length === 0}
               >
                 {busyAction === 'move' ? 'Moving...' : 'Move'}
+              </button>
+              <button
+                type="button"
+                className="btn-secondary bar-btn"
+                onClick={() => {
+                  setRenameValue('');
+                  setRenameModalOpen(true);
+                }}
+                disabled={isBusy || selectedIds.length === 0}
+              >
+                {busyAction === 'rename' ? 'Renaming...' : 'Rename spot'}
               </button>
               <button
                 type="button"
@@ -232,6 +298,53 @@ export default function AdminSelectionBar({
           )}
         </div>
       </div>
+
+      {renameModalOpen && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rename-spot-title"
+          onClick={() => !isBusy && setRenameModalOpen(false)}
+        >
+          <form
+            className="modal-card"
+            onSubmit={handleConfirmRename}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 id="rename-spot-title">
+              Bulk Rename Spot ({selectedIds.length})
+            </h2>
+            <p className="modal-hint">
+              Keeps each photo in its existing day folder and updates its spot label and
+              subfolder. Leave blank to move to <strong>Unsorted</strong>.
+            </p>
+            <input
+              type="text"
+              className="field-control"
+              value={renameValue}
+              onChange={(e) => setRenameValue(e.target.value)}
+              placeholder="e.g., Somnath Sunset (blank → Unsorted)"
+              maxLength={60}
+              autoFocus
+              disabled={isBusy}
+            />
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => setRenameModalOpen(false)}
+                disabled={isBusy}
+              >
+                Cancel
+              </button>
+              <button type="submit" className="btn-primary" disabled={isBusy}>
+                {busyAction === 'rename' ? 'Updating...' : 'Update spot'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {confirmDeleteOpen && (
         <div

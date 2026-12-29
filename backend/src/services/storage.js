@@ -23,10 +23,106 @@ const ALLOWED_MIME_SET = new Set([
 
 export const MAX_UPLOAD_FILES = 30;
 export const DEFAULT_MAX_UPLOAD_MB = 25;
+export const DEFAULT_LOW_STORAGE_MB = 500;
 
 export function getPhotoDir() {
   const configured = process.env.PHOTO_DIR?.trim();
   return configured || path.join(os.homedir(), 'storage/shared/TripGallery/temp');
+}
+
+export function getLowStorageMb() {
+  const raw = Number(process.env.LOW_STORAGE_MB);
+  if (Number.isFinite(raw) && raw > 0) {
+    return raw;
+  }
+  return DEFAULT_LOW_STORAGE_MB;
+}
+
+export function getLowStorageBytes() {
+  return Math.floor(getLowStorageMb() * 1024 * 1024);
+}
+
+async function findExistingAncestor(targetPath) {
+  let current = path.resolve(targetPath);
+  while (true) {
+    try {
+      await fs.access(current);
+      return current;
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return null;
+      }
+      current = parent;
+    }
+  }
+}
+
+export async function getDiskSpaceStats() {
+  const thresholdBytes = getLowStorageBytes();
+  const photoDir = path.resolve(getPhotoDir());
+
+  if (typeof fs.statfs !== 'function') {
+    return {
+      freeBytes: null,
+      totalBytes: null,
+      lowStorage: false,
+      thresholdBytes,
+      supported: false,
+    };
+  }
+
+  try {
+    const existingPath = await findExistingAncestor(photoDir);
+    if (!existingPath) {
+      return {
+        freeBytes: null,
+        totalBytes: null,
+        lowStorage: false,
+        thresholdBytes,
+        supported: false,
+      };
+    }
+
+    const stats = await fs.statfs(existingPath);
+    const blockSize = Number(stats.bsize);
+    const freeBlocks = Number(stats.bavail ?? stats.bfree);
+    const totalBlocks = Number(stats.blocks);
+
+    if (
+      !Number.isFinite(blockSize) ||
+      !Number.isFinite(freeBlocks) ||
+      !Number.isFinite(totalBlocks) ||
+      blockSize <= 0
+    ) {
+      return {
+        freeBytes: null,
+        totalBytes: null,
+        lowStorage: false,
+        thresholdBytes,
+        supported: false,
+      };
+    }
+
+    const freeBytes = Math.max(0, freeBlocks * blockSize);
+    const totalBytes = Math.max(0, totalBlocks * blockSize);
+
+    return {
+      freeBytes,
+      totalBytes,
+      lowStorage: freeBytes < thresholdBytes,
+      thresholdBytes,
+      supported: true,
+    };
+  } catch {
+    return {
+      freeBytes: null,
+      totalBytes: null,
+      lowStorage: false,
+      thresholdBytes,
+      supported: false,
+    };
+  }
 }
 
 export function getMaxUploadMb() {

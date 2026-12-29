@@ -294,6 +294,12 @@ export function getPhotoFacets() {
   return { uploaders, days, spots };
 }
 
+export function getPhotoCount() {
+  const db = getDb();
+  const row = db.prepare('SELECT COUNT(*) AS count FROM photos').get();
+  return Number(row?.count || 0);
+}
+
 export function getAdminSummary() {
   const db = getDb();
 

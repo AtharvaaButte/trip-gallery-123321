@@ -477,6 +477,105 @@ body {
   cursor: not-allowed;
 }
 
+.storage-readout {
+  font-size: 0.73rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+
+.storage-readout.is-low {
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
+.chip-action-amber {
+  border-color: var(--amber);
+  background: var(--amber-soft);
+  color: #8c5218;
+}
+
+.chip-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: rgba(201, 122, 43, 0.22);
+  font-size: 0.66rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-action-buttons-3 {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.admin-action-buttons-3 .btn-danger {
+  grid-column: 1 / -1;
+}
+
+@media (min-width: 760px) {
+  .admin-action-buttons-3 {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+}
+
+.preview-tile.preview-status-done {
+  border-color: var(--primary);
+}
+
+.preview-tile.preview-status-failed {
+  border-color: var(--danger);
+}
+
+.preview-status-badge {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 0.64rem;
+  font-weight: 700;
+  color: #ffffff;
+  background: rgba(27, 34, 40, 0.72);
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.preview-status-badge.is-uploading {
+  background: var(--amber);
+}
+
+.preview-status-badge.is-done {
+  background: var(--primary);
+  width: 20px;
+  height: 20px;
+  padding: 0;
+}
+
+.preview-status-badge.is-failed {
+  background: var(--danger);
+}
+
+.preview-status-badge.is-queued {
+  background: rgba(27, 34, 40, 0.6);
+}
+
 .chip-action-lock {
   border-color: var(--danger-border);
   background: var(--danger-soft);

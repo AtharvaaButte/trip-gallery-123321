@@ -2,7 +2,7 @@ import os from 'node:os';
 import app from './app.js';
 import { isAdminConfigured } from './services/adminAuth.js';
 import { getDb, getDbPath } from './services/db.js';
-import { getMaxUploadMb, getPhotoDir, reconcilePhotoDir } from './services/storage.js';
+import { getLowStorageMb, getMaxUploadMb, getPhotoDir, reconcilePhotoDir } from './services/storage.js';
 
 const PORT = Number(process.env.PORT) || 4000;
 const HOST = process.env.HOST?.trim() || '0.0.0.0';
@@ -53,6 +53,7 @@ async function start() {
     console.log(`  Photo Dir:  ${getPhotoDir()}`);
     console.log(`  DB Path:    ${getDbPath()}`);
     console.log(`  Max Upload: ${getMaxUploadMb()} MB per file`);
+    console.log(`  Low Space:  ${getLowStorageMb()} MB guard threshold`);
     console.log(
       `  Admin Mode: ${isAdminConfigured() ? 'enabled (ADMIN_PIN set)' : 'disabled (ADMIN_PIN not set)'}`,
     );

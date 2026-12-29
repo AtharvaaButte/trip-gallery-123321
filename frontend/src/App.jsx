@@ -107,6 +107,7 @@ export default function App() {
 
   // Admin state (activated silently via 5 rapid taps on Recent)
   const [adminToken, setAdminToken] = useState(readSavedAdminToken);
+  const [adminHealth, setAdminHealth] = useState(null);
   const [showPinModal, setShowPinModal] = useState(false);
 
   // Non-blocking toast feedback
@@ -257,10 +258,51 @@ export default function App() {
     fetchFacets();
   }, [fetchFacets]);
 
+  const fetchAdminHealth = useCallback(
+    async (tokenOverride) => {
+      const token = tokenOverride ?? adminToken;
+      if (!token) {
+        setAdminHealth(null);
+        return;
+      }
+      try {
+        const res = await fetch(apiUrl('/api/admin/health'), {
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          cache: 'no-store',
+        });
+        if (!res.ok) return;
+        const payload = await res.json();
+        setAdminHealth({
+          photoCount: typeof payload?.photoCount === 'number' ? payload.photoCount : 0,
+          freeBytes: typeof payload?.freeBytes === 'number' ? payload.freeBytes : null,
+          totalBytes: typeof payload?.totalBytes === 'number' ? payload.totalBytes : null,
+          lowStorage: Boolean(payload?.lowStorage),
+        });
+      } catch {
+        // Silent failure — main feed handles reconnect toast.
+      }
+    },
+    [adminToken],
+  );
+
   const handleRefresh = useCallback(() => {
     fetchPhotos({ isRefresh: true });
     fetchFacets();
-  }, [fetchFacets, fetchPhotos]);
+    if (adminToken) {
+      fetchAdminHealth(adminToken);
+    }
+  }, [adminToken, fetchAdminHealth, fetchFacets, fetchPhotos]);
+
+  useEffect(() => {
+    if (adminToken) {
+      fetchAdminHealth(adminToken);
+    } else {
+      setAdminHealth(null);
+    }
+  }, [adminToken, fetchAdminHealth]);
 
   // Listen to browser offline / online transitions.
   useEffect(() => {
@@ -320,17 +362,20 @@ export default function App() {
     setFamilySelectMode(false);
     setSelectedIds(new Set());
     setShowPinModal(false);
+    fetchAdminHealth(session.token);
     showToast({ type: 'success', message: 'Organizer tools unlocked.' });
   }
 
   function handleAdminLock() {
     setAdminToken('');
+    setAdminHealth(null);
     saveAdminSession(null);
     setSelectedIds(new Set());
   }
 
   function handleAdminUnauthorized(message) {
     setAdminToken('');
+    setAdminHealth(null);
     saveAdminSession(null);
     setSelectedIds(new Set());
     showToast({
@@ -370,6 +415,24 @@ export default function App() {
       showToast({
         type: 'success',
         message: `Moved ${movedCount} ${movedCount === 1 ? 'photo' : 'photos'} to ${dayLabel} · ${targetSpot}.`,
+      });
+    }
+
+    handleRefresh();
+  }
+
+  function handleSpotRenamed({ updatedCount, errors, spot }) {
+    setSelectedIds(new Set());
+
+    if (errors && errors.length > 0) {
+      showToast({
+        type: 'warning',
+        message: `Renamed ${updatedCount} to ${spot} (${errors.length} failed).`,
+      });
+    } else {
+      showToast({
+        type: 'success',
+        message: `Updated spot to ${spot} for ${updatedCount} ${updatedCount === 1 ? 'photo' : 'photos'}.`,
       });
     }
 
@@ -435,6 +498,26 @@ export default function App() {
     }
     return map;
   }, [activeTab, facets.days]);
+
+  const unsortedCount = useMemo(() => {
+    return facets.days
+      .filter((entry) => entry.bucket === 'unsorted')
+      .reduce((sum, entry) => sum + entry.count, 0);
+  }, [facets.days]);
+
+  const storageReadout = useMemo(() => {
+    if (!adminHealth) return '';
+    const photoLabel = `${adminHealth.photoCount} ${adminHealth.photoCount === 1 ? 'photo' : 'photos'}`;
+    if (typeof adminHealth.freeBytes === 'number') {
+      const gb = adminHealth.freeBytes / (1024 * 1024 * 1024);
+      const formattedFree =
+        gb >= 1
+          ? `${gb.toFixed(1)} GB free`
+          : `${Math.max(0, Math.round(adminHealth.freeBytes / (1024 * 1024)))} MB free`;
+      return `${photoLabel} · ${formattedFree}`;
+    }
+    return photoLabel;
+  }, [adminHealth]);
 
   const activeFilterCount =
     (selectedDay ? 1 : 0) + (selectedSpot ? 1 : 0) + (selectedUploader ? 1 : 0);
@@ -534,8 +617,30 @@ export default function App() {
               <span className="selection-strip-count">
                 {selectedIdList.length} selected
               </span>
+              {isAdmin && storageReadout && (
+                <span
+                  className={`storage-readout ${adminHealth?.lowStorage ? 'is-low' : ''}`}
+                >
+                  {storageReadout}
+                </span>
+              )}
             </div>
             <div className="selection-strip-actions">
+              {isAdmin && (
+                <button
+                  type="button"
+                  className={`chip-action ${activeTab === 'unsorted' ? 'chip-action-amber' : ''}`}
+                  onClick={() => {
+                    setSelectedSpot('');
+                    setActiveTab((prev) => (prev === 'unsorted' ? 'recent' : 'unsorted'));
+                  }}
+                >
+                  Needs Spot
+                  {unsortedCount > 0 && (
+                    <span className="chip-count">{unsortedCount}</span>
+                  )}
+                </button>
+              )}
               <button
                 type="button"
                 className="chip-action"
@@ -823,6 +928,7 @@ export default function App() {
           onClearSelection={handleClearSelection}
           onLock={handleAdminLock}
           onMoved={handleMoved}
+          onSpotRenamed={handleSpotRenamed}
           onDeleted={handleDeleted}
           onUnauthorized={handleAdminUnauthorized}
         />
