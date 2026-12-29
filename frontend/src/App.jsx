@@ -1,15 +1,50 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ITINERARY, getDayByKey, getSpotsForDay } from '../../shared/itinerary.js';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getDayByKey, getSpotsForDay } from '../../shared/itinerary.js';
 import AdminPinModal from './components/AdminPinModal.jsx';
+import AdminSelectionBar from './components/AdminSelectionBar.jsx';
+import FamilySelectBar from './components/FamilySelectBar.jsx';
+import FilterDrawer from './components/FilterDrawer.jsx';
+import {
+  IconCheck,
+  IconExpand,
+  IconFilter,
+  IconImage,
+  IconLock,
+  IconRefresh,
+  IconSelect,
+  IconUpload,
+  IconX,
+} from './components/Icons.jsx';
 import Lightbox from './components/Lightbox.jsx';
-import MoveBar from './components/MoveBar.jsx';
-import UploadPanel from './components/UploadPanel.jsx';
-import { API_BASE_URL, apiUrl, getPhotoThumbUrl } from './config/api.js';
+import ToastBanner from './components/ToastBanner.jsx';
+import UploadSheet from './components/UploadSheet.jsx';
+import { apiUrl, getPhotoThumbUrl } from './config/api.js';
 import { useTapUnlock } from './hooks/useTapUnlock.js';
 
 const UPLOADER_STORAGE_KEY = 'trip-gallery:uploader-name';
 const ADMIN_SESSION_KEY = 'trip-gallery:admin-session';
 const PAGE_LIMIT = 24;
+const SKELETON_HEIGHTS = [180, 230, 210, 165, 245, 195, 220, 175];
+
+function readSavedUploaderName() {
+  try {
+    return window.localStorage.getItem(UPLOADER_STORAGE_KEY)?.trim() || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveUploaderName(name) {
+  try {
+    if (name) {
+      window.localStorage.setItem(UPLOADER_STORAGE_KEY, name);
+    } else {
+      window.localStorage.removeItem(UPLOADER_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage access errors.
+  }
+}
 
 function readSavedAdminToken() {
   try {
@@ -39,46 +74,23 @@ function saveAdminSession(session) {
   }
 }
 
-function readSavedUploaderName() {
-  try {
-    return window.localStorage.getItem(UPLOADER_STORAGE_KEY)?.trim() || '';
-  } catch {
-    return '';
-  }
-}
-
-function saveUploaderName(name) {
-  try {
-    if (name) {
-      window.localStorage.setItem(UPLOADER_STORAGE_KEY, name);
-    } else {
-      window.localStorage.removeItem(UPLOADER_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage access errors.
-  }
-}
-
-function formatBytes(bytes) {
-  const value = Number(bytes);
-  if (!Number.isFinite(value) || value < 0) return '';
-  if (value < 1024) return `${value} B`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(0)} KB`;
-  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 export default function App() {
-  const [uploaderName, setUploaderName] = useState(readSavedUploaderName);
-  const [showNamePrompt, setShowNamePrompt] = useState(() => !readSavedUploaderName());
-  const [nameDraft, setNameDraft] = useState(readSavedUploaderName);
+  const toastTimerRef = useRef(null);
 
-  // View & filter state
+  const [uploaderName, setUploaderName] = useState(readSavedUploaderName);
+
+  // Navigation & overlay state
   const [activeTab, setActiveTab] = useState('recent'); // 'recent' | 'unsorted'
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [familySelectMode, setFamilySelectMode] = useState(false);
+
+  // Filters
   const [selectedDay, setSelectedDay] = useState('');
   const [selectedSpot, setSelectedSpot] = useState('');
   const [selectedUploader, setSelectedUploader] = useState('');
 
-  // Data state
+  // Data
   const [items, setItems] = useState([]);
   const [total, setTotal] = useState(0);
   const [nextCursor, setNextCursor] = useState(null);
@@ -90,14 +102,56 @@ export default function App() {
   const [error, setError] = useState(null);
   const [selectedIndex, setSelectedIndex] = useState(null);
 
-  // Admin mode state
+  // Shared selection set (used by whichever mode is active: Family Select OR Admin)
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+
+  // Admin state (activated silently via 5 rapid taps on Recent)
   const [adminToken, setAdminToken] = useState(readSavedAdminToken);
   const [showPinModal, setShowPinModal] = useState(false);
-  const [selectedIds, setSelectedIds] = useState(() => new Set());
-  const [adminBanner, setAdminBanner] = useState(null); // { type, message }
+
+  // Non-blocking toast feedback
+  const [toast, setToast] = useState(null);
 
   const isAdmin = Boolean(adminToken);
+  const isSelecting = isAdmin || familySelectMode;
   const selectedIdList = useMemo(() => Array.from(selectedIds), [selectedIds]);
+  const selectedPhotos = useMemo(
+    () => items.filter((photo) => selectedIds.has(photo.id)),
+    [items, selectedIds],
+  );
+
+  const showToast = useCallback((nextToast) => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+
+    setToast(nextToast);
+
+    if (
+      nextToast &&
+      nextToast.type !== 'progress' &&
+      nextToast.type !== 'reconnecting'
+    ) {
+      toastTimerRef.current = setTimeout(() => {
+        setToast(null);
+        toastTimerRef.current = null;
+      }, 3600);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleSaveUploader = useCallback((cleanName) => {
+    setUploaderName(cleanName);
+    saveUploaderName(cleanName);
+  }, []);
 
   const fetchFacets = useCallback(async () => {
     try {
@@ -113,7 +167,7 @@ export default function App() {
         spots: Array.isArray(payload?.spots) ? payload.spots : [],
       });
     } catch {
-      // Facets are best-effort; main gallery request displays connection errors.
+      // Facets are best-effort; main fetch reports connection errors.
     }
   }, []);
 
@@ -159,7 +213,7 @@ export default function App() {
 
         if (!response.ok) {
           throw new Error(
-            payload?.error || `Request failed with status ${response.status} ${response.statusText}`,
+            payload?.error || `Request failed (${response.status})`,
           );
         }
 
@@ -176,19 +230,23 @@ export default function App() {
             current !== null && current >= pageItems.length ? null : current,
           );
         }
+
+        setToast((curr) => (curr?.type === 'reconnecting' ? null : curr));
       } catch (err) {
-        setError(
-          err instanceof Error
-            ? err.message
-            : 'Could not load photos from the hotspot server.',
-        );
+        const message =
+          err instanceof Error ? err.message : 'Unable to reach hotspot server.';
+        setError(message);
+        showToast({
+          type: 'reconnecting',
+          message: 'Reconnecting to hotspot...',
+        });
       } finally {
         setLoading(false);
         setLoadingMore(false);
         setRefreshing(false);
       }
     },
-    [activeTab, selectedDay, selectedSpot, selectedUploader],
+    [activeTab, selectedDay, selectedSpot, selectedUploader, showToast],
   );
 
   useEffect(() => {
@@ -204,8 +262,29 @@ export default function App() {
     fetchFacets();
   }, [fetchFacets, fetchPhotos]);
 
+  // Listen to browser offline / online transitions.
+  useEffect(() => {
+    function onOffline() {
+      showToast({
+        type: 'reconnecting',
+        message: 'Reconnecting to hotspot...',
+      });
+    }
+    function onOnline() {
+      handleRefresh();
+    }
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [handleRefresh, showToast]);
+
   const handleRecentUnlock = useCallback(() => {
     if (!isAdmin) {
+      setFamilySelectMode(false);
+      setSelectedIds(new Set());
       setShowPinModal(true);
     }
   }, [isAdmin]);
@@ -220,67 +299,43 @@ export default function App() {
     setSelectedSpot('');
   }
 
-  function handleDayFilter(dayKey) {
-    setSelectedDay((prev) => (prev === dayKey ? '' : dayKey));
-    setSelectedSpot('');
+  function handleToggleFamilySelect() {
+    if (isAdmin) return;
+    setFamilySelectMode((prev) => {
+      if (prev) {
+        setSelectedIds(new Set());
+      }
+      return !prev;
+    });
   }
 
-  function handleSpotFilter(spotName) {
-    setSelectedSpot((prev) => (prev === spotName ? '' : spotName));
-  }
-
-  function handleUploaderFilter(name) {
-    setSelectedUploader((prev) => (prev === name ? '' : name));
-  }
-
-  function handleClearFilters() {
-    setSelectedDay('');
-    setSelectedSpot('');
-    setSelectedUploader('');
-  }
-
-  function openNameEditor() {
-    setNameDraft(uploaderName);
-    setShowNamePrompt(true);
-  }
-
-  function handleSaveName(event) {
-    event.preventDefault();
-    const cleaned = nameDraft.trim().slice(0, 50);
-    if (!cleaned) return;
-    setUploaderName(cleaned);
-    saveUploaderName(cleaned);
-    setShowNamePrompt(false);
-  }
-
-  function handleAdminToggle() {
-    if (isAdmin) {
-      setAdminToken('');
-      saveAdminSession(null);
-      setSelectedIds(new Set());
-      setAdminBanner(null);
-    } else {
-      setShowPinModal(true);
-    }
+  function handleCancelFamilySelect() {
+    setFamilySelectMode(false);
+    setSelectedIds(new Set());
   }
 
   function handleAdminAuthenticated(session) {
     setAdminToken(session.token);
     saveAdminSession(session);
+    setFamilySelectMode(false);
+    setSelectedIds(new Set());
     setShowPinModal(false);
-    setAdminBanner({
-      type: 'info',
-      message: 'Admin mode unlocked. Select photos to move them between days and spots.',
-    });
+    showToast({ type: 'success', message: 'Organizer tools unlocked.' });
+  }
+
+  function handleAdminLock() {
+    setAdminToken('');
+    saveAdminSession(null);
+    setSelectedIds(new Set());
   }
 
   function handleAdminUnauthorized(message) {
     setAdminToken('');
     saveAdminSession(null);
     setSelectedIds(new Set());
-    setAdminBanner({
+    showToast({
       type: 'error',
-      message: message || 'Admin session expired. Please unlock again.',
+      message: message || 'Session expired. Enter PIN again.',
     });
     setShowPinModal(true);
   }
@@ -307,12 +362,12 @@ export default function App() {
     setSelectedIds(new Set());
 
     if (errors && errors.length > 0) {
-      setAdminBanner({
-        type: 'partial',
-        message: `Moved ${movedCount} ${movedCount === 1 ? 'photo' : 'photos'} to ${dayLabel} · ${targetSpot} (${errors.length} failed).`,
+      showToast({
+        type: 'warning',
+        message: `Moved ${movedCount} to ${dayLabel} · ${targetSpot} (${errors.length} failed).`,
       });
     } else {
-      setAdminBanner({
+      showToast({
         type: 'success',
         message: `Moved ${movedCount} ${movedCount === 1 ? 'photo' : 'photos'} to ${dayLabel} · ${targetSpot}.`,
       });
@@ -326,12 +381,12 @@ export default function App() {
     setSelectedIndex(null);
 
     if (errors && errors.length > 0) {
-      setAdminBanner({
-        type: 'partial',
-        message: `Deleted ${deletedCount} ${deletedCount === 1 ? 'photo' : 'photos'} (${errors.length} failed).`,
+      showToast({
+        type: 'warning',
+        message: `Deleted ${deletedCount} (${errors.length} failed).`,
       });
     } else {
-      setAdminBanner({
+      showToast({
         type: 'success',
         message: `Deleted ${deletedCount} ${deletedCount === 1 ? 'photo' : 'photos'}.`,
       });
@@ -340,31 +395,36 @@ export default function App() {
     handleRefresh();
   }
 
-  // Combine preset spots for selected day with any custom spots in DB.
-  const spotFilterOptions = useMemo(() => {
+  function handleClearFilters() {
+    setSelectedDay('');
+    setSelectedSpot('');
+    setSelectedUploader('');
+  }
+
+  const spotOptions = useMemo(() => {
     if (!selectedDay || activeTab === 'unsorted') return [];
     const seen = new Set();
-    const options = [];
+    const list = [];
 
     for (const preset of getSpotsForDay(selectedDay)) {
-      const key = preset.toLowerCase();
-      if (!seen.has(key)) {
-        seen.add(key);
-        options.push(preset);
+      const k = preset.toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        list.push(preset);
       }
     }
 
     for (const facet of facets.spots) {
       if (facet.dayKey === selectedDay && facet.spot) {
-        const key = facet.spot.toLowerCase();
-        if (!seen.has(key)) {
-          seen.add(key);
-          options.push(facet.spot);
+        const k = facet.spot.toLowerCase();
+        if (!seen.has(k)) {
+          seen.add(k);
+          list.push(facet.spot);
         }
       }
     }
 
-    return options;
+    return list;
   }, [activeTab, facets.spots, selectedDay]);
 
   const dayCounts = useMemo(() => {
@@ -376,78 +436,109 @@ export default function App() {
     return map;
   }, [activeTab, facets.days]);
 
-  const unsortedTotal = useMemo(() => {
-    return facets.days
-      .filter((entry) => entry.bucket === 'unsorted')
-      .reduce((sum, entry) => sum + entry.count, 0);
-  }, [facets.days]);
+  const activeFilterCount =
+    (selectedDay ? 1 : 0) + (selectedSpot ? 1 : 0) + (selectedUploader ? 1 : 0);
 
-  const hasActiveFilters = Boolean(selectedDay || selectedSpot || selectedUploader);
-  const isBusy = loading || refreshing;
+  const defaultUploadDay = selectedDay || (activeTab === 'unsorted' ? 'extras' : 'day_0');
+  const hasBottomBar = isAdmin || familySelectMode;
 
   return (
-    <div className={`app-shell ${isAdmin && selectedIdList.length > 0 ? 'has-move-bar' : ''}`}>
+    <div className={`app-shell ${hasBottomBar ? 'has-bottom-bar' : ''}`}>
+      {/* Compact single-row header */}
       <header className="topbar">
-        <div className="topbar-inner">
-          <div className="brand">
-            <h1 className="brand-title">Trip Gallery</h1>
-            <span className="count-badge" aria-live="polite">
-              {loading ? 'Loading...' : `${total} ${total === 1 ? 'photo' : 'photos'}`}
-            </span>
-          </div>
-
-          <button
-            type="button"
-            className="refresh-btn"
-            onClick={handleRefresh}
-            disabled={isBusy}
-          >
-            <span className={`refresh-icon ${isBusy ? 'spin' : ''}`} aria-hidden="true">
-              ↻
-            </span>
-            {refreshing ? 'Refreshing' : 'Refresh'}
-          </button>
-        </div>
-      </header>
-
-      <main className="main-content">
-        {adminBanner && (
-          <div
-            className={`upload-banner admin-banner upload-banner-${adminBanner.type}`}
-            role={adminBanner.type === 'error' ? 'alert' : 'status'}
-          >
-            <div className="upload-banner-body">
-              <p>{adminBanner.message}</p>
-            </div>
+        <nav className="topbar-inner" aria-label="Album controls">
+          <div className="nav-tabs">
             <button
               type="button"
-              className="banner-dismiss"
-              onClick={() => setAdminBanner(null)}
-              aria-label="Dismiss message"
+              className={`nav-tab ${activeTab === 'recent' ? 'is-active' : ''}`}
+              onClick={() => handleTabChange('recent')}
             >
-              ✕
+              Recent
+            </button>
+            <button
+              type="button"
+              className={`nav-tab ${activeTab === 'unsorted' ? 'is-active' : ''}`}
+              onClick={() => handleTabChange('unsorted')}
+            >
+              Extras
             </button>
           </div>
-        )}
 
-        <UploadPanel
-          uploaderName={uploaderName}
-          onEditUploader={openNameEditor}
-          onUploaded={handleRefresh}
+          <div className="nav-actions">
+            {!isAdmin && (
+              <button
+                type="button"
+                className={`nav-btn ${familySelectMode ? 'is-amber' : ''}`}
+                onClick={handleToggleFamilySelect}
+                aria-pressed={familySelectMode}
+              >
+                <IconSelect size={15} />
+                <span className="nav-btn-label">Select</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              className={`nav-btn ${filterOpen ? 'is-active' : ''}`}
+              onClick={() => setFilterOpen((prev) => !prev)}
+              aria-expanded={filterOpen}
+            >
+              <IconFilter size={15} />
+              <span className="nav-btn-label">Filter</span>
+              {activeFilterCount > 0 && (
+                <span className="nav-dot-badge">{activeFilterCount}</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className="nav-btn nav-btn-upload"
+              onClick={() => setUploadOpen(true)}
+            >
+              <IconUpload size={15} />
+              <span className="nav-btn-label">Upload</span>
+            </button>
+          </div>
+        </nav>
+      </header>
+
+      <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+
+      <main className="main-content">
+        {/* Collapsed filter drawer */}
+        <FilterDrawer
+          open={filterOpen}
+          activeTab={activeTab}
+          selectedDay={selectedDay}
+          selectedSpot={selectedSpot}
+          selectedUploader={selectedUploader}
+          dayCounts={dayCounts}
+          spotOptions={spotOptions}
+          uploaders={facets.uploaders}
+          matchingTotal={total}
+          onSelectDay={(day) => {
+            setSelectedDay(day);
+            setSelectedSpot('');
+          }}
+          onSelectSpot={setSelectedSpot}
+          onSelectUploader={setSelectedUploader}
+          onClearAll={handleClearFilters}
+          onClose={() => setFilterOpen(false)}
         />
 
-        {isAdmin && (
-          <div className="admin-toolbar" aria-label="Admin selection controls">
-            <div className="admin-toolbar-left">
-              <span className="admin-badge">Admin Mode</span>
-              <span className="admin-selected-count">
+        {/* Selection strip (Family Select OR Admin Mode) */}
+        {isSelecting && (
+          <div className={`selection-strip ${isAdmin ? 'is-admin' : ''}`}>
+            <div className="selection-strip-left">
+              {isAdmin && <span className="mode-pill">Organizer</span>}
+              <span className="selection-strip-count">
                 {selectedIdList.length} selected
               </span>
             </div>
-            <div className="admin-toolbar-actions">
+            <div className="selection-strip-actions">
               <button
                 type="button"
-                className="pill pill-sm"
+                className="chip-action"
                 onClick={handleSelectVisible}
                 disabled={items.length === 0}
               >
@@ -455,197 +546,160 @@ export default function App() {
               </button>
               <button
                 type="button"
-                className="pill pill-sm"
+                className="chip-action"
                 onClick={handleClearSelection}
                 disabled={selectedIdList.length === 0}
               >
                 Clear
               </button>
-              <button
-                type="button"
-                className="pill pill-sm pill-danger"
-                onClick={handleAdminToggle}
-              >
-                Exit Admin
-              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  className="chip-action chip-action-lock"
+                  onClick={handleAdminLock}
+                >
+                  <IconLock size={13} />
+                  <span>Lock</span>
+                </button>
+              )}
             </div>
           </div>
         )}
 
-        {/* Tabs */}
-        <nav className="tabs-row" aria-label="Gallery view">
-          <button
-            type="button"
-            className={`tab-btn ${activeTab === 'recent' ? 'tab-btn-active' : ''}`}
-            onClick={() => handleTabChange('recent')}
-          >
-            Recent
-          </button>
-          <button
-            type="button"
-            className={`tab-btn ${activeTab === 'unsorted' ? 'tab-btn-active' : ''}`}
-            onClick={() => handleTabChange('unsorted')}
-          >
-            Extras / Unsorted
-            {unsortedTotal > 0 && <span className="tab-count">{unsortedTotal}</span>}
-          </button>
-        </nav>
-
-        {/* Day filter pills */}
-        <div className="pills-scroller" aria-label="Filter by day">
-          <button
-            type="button"
-            className={`pill ${selectedDay === '' ? 'pill-active' : ''}`}
-            onClick={() => {
-              setSelectedDay('');
-              setSelectedSpot('');
-            }}
-          >
-            All Days
-          </button>
-          {ITINERARY.map((day) => {
-            const c = dayCounts[day.key] || 0;
-            return (
+        {/* Active removable filter pills + feed count */}
+        <div className="feed-meta-row">
+          <div className="active-chips">
+            {selectedDay && (
               <button
-                key={day.key}
                 type="button"
-                className={`pill ${selectedDay === day.key ? 'pill-active' : ''}`}
-                onClick={() => handleDayFilter(day.key)}
+                className="active-chip"
+                onClick={() => {
+                  setSelectedDay('');
+                  setSelectedSpot('');
+                }}
               >
-                {day.label}
-                {c > 0 && <span className="pill-count">{c}</span>}
+                <span>{getDayByKey(selectedDay)?.label || selectedDay}</span>
+                <IconX size={12} />
               </button>
-            );
-          })}
+            )}
+            {selectedSpot && (
+              <button
+                type="button"
+                className="active-chip"
+                onClick={() => setSelectedSpot('')}
+              >
+                <span>{selectedSpot}</span>
+                <IconX size={12} />
+              </button>
+            )}
+            {selectedUploader && (
+              <button
+                type="button"
+                className="active-chip"
+                onClick={() => setSelectedUploader('')}
+              >
+                <span>{selectedUploader}</span>
+                <IconX size={12} />
+              </button>
+            )}
+            {activeFilterCount > 1 && (
+              <button type="button" className="text-link" onClick={handleClearFilters}>
+                Clear all
+              </button>
+            )}
+          </div>
+
+          <div className="feed-meta-right">
+            <span className="feed-count">
+              {loading ? 'Loading…' : `${total} ${total === 1 ? 'photo' : 'photos'}`}
+            </span>
+            <button
+              type="button"
+              className="icon-btn-subtle"
+              onClick={handleRefresh}
+              disabled={loading || refreshing}
+              aria-label="Refresh gallery"
+            >
+              <span className={refreshing ? 'spin-inline' : ''}>
+                <IconRefresh size={15} />
+              </span>
+            </button>
+          </div>
         </div>
 
-        {/* Spot filter pills for selected day */}
-        {spotFilterOptions.length > 0 && (
-          <div className="pills-scroller pills-sub" aria-label="Filter by spot">
-            <button
-              type="button"
-              className={`pill pill-sm ${selectedSpot === '' ? 'pill-active' : ''}`}
-              onClick={() => setSelectedSpot('')}
-            >
-              All Spots
-            </button>
-            {spotFilterOptions.map((spot) => (
-              <button
-                key={spot}
-                type="button"
-                className={`pill pill-sm ${selectedSpot === spot ? 'pill-active' : ''}`}
-                onClick={() => handleSpotFilter(spot)}
-              >
-                {spot}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {/* Uploader filter pills */}
-        {facets.uploaders.length > 1 && (
-          <div className="pills-scroller pills-sub" aria-label="Filter by uploader">
-            <button
-              type="button"
-              className={`pill pill-sm ${selectedUploader === '' ? 'pill-active' : ''}`}
-              onClick={() => setSelectedUploader('')}
-            >
-              Everyone
-            </button>
-            {facets.uploaders.map((u) => (
-              <button
-                key={u.name}
-                type="button"
-                className={`pill pill-sm ${selectedUploader === u.name ? 'pill-active' : ''}`}
-                onClick={() => handleUploaderFilter(u.name)}
-              >
-                {u.name}
-                <span className="pill-count">{u.count}</span>
-              </button>
-            ))}
-          </div>
-        )}
-
-        {hasActiveFilters && (
-          <div className="active-filters-row">
-            <span className="active-filters-label">
-              Showing {items.length} of {total}
-            </span>
-            <button type="button" className="clear-filters-link" onClick={handleClearFilters}>
-              Clear filters
-            </button>
-          </div>
-        )}
-
-        {error && (
+        {/* Error card */}
+        {error && !loading && items.length === 0 && (
           <div className="state-card state-error" role="alert">
-            <h2>Unable to load photos</h2>
+            <h2>Can&apos;t reach the album right now</h2>
             <p className="state-message">{error}</p>
-            <p className="state-hint">
-              Make sure you are connected to the hotspot and the backend is running at{' '}
-              <code>{API_BASE_URL || window.location.origin}</code>.
-            </p>
             <button
               type="button"
               className="btn-primary"
               onClick={handleRefresh}
-              disabled={isBusy}
+              disabled={refreshing}
             >
-              Try Again
+              Retry
             </button>
           </div>
         )}
 
+        {/* Masonry skeleton loading state */}
         {loading && items.length === 0 && (
-          <div className="gallery-grid" aria-label="Loading photos" aria-busy="true">
-            {Array.from({ length: 8 }).map((_, idx) => (
-              <div key={idx} className="skeleton-card" />
+          <div className="masonry-grid" aria-label="Loading photos" aria-busy="true">
+            {SKELETON_HEIGHTS.map((height, idx) => (
+              <div
+                key={idx}
+                className="skeleton-tile"
+                style={{ height: `${height}px` }}
+              />
             ))}
           </div>
         )}
 
+        {/* Empty state */}
         {!loading && !error && items.length === 0 && (
           <div className="state-card">
-            <div className="empty-icon" aria-hidden="true">
-              🖼️
+            <div className="empty-icon-wrap" aria-hidden="true">
+              <IconImage size={30} />
             </div>
-            <h2>{hasActiveFilters ? 'No matching photos' : 'No photos yet'}</h2>
+            <h2>{activeFilterCount > 0 ? 'No matching photos' : 'No trip photos yet'}</h2>
             <p className="state-message">
-              {hasActiveFilters
-                ? 'Try clearing your day, spot, or uploader filters.'
-                : 'Choose a day, pick a few photos above, and tap Upload.'}
+              {activeFilterCount > 0
+                ? 'Try removing a filter to see more memories.'
+                : 'Tap Upload to share the first photos with everyone on the hotspot.'}
             </p>
-            {hasActiveFilters ? (
+            {activeFilterCount > 0 ? (
               <button type="button" className="btn-primary" onClick={handleClearFilters}>
-                Clear Filters
+                Clear filters
               </button>
             ) : (
               <button
                 type="button"
                 className="btn-primary"
-                onClick={handleRefresh}
-                disabled={isBusy}
+                onClick={() => setUploadOpen(true)}
               >
-                Refresh Gallery
+                Upload photos
               </button>
             )}
           </div>
         )}
 
+        {/* Masonry photo grid */}
         {items.length > 0 && (
           <>
-            <section className="gallery-grid" aria-label="Trip photos">
+            <section className="masonry-grid" aria-label="Trip photos">
               {items.map((photo, index) => {
                 const dayLabel = getDayByKey(photo.dayKey)?.label || photo.dayKey;
                 const displayName = photo.originalName || photo.filename || photo.name;
                 const isSelected = selectedIds.has(photo.id);
+                const pillText = `${dayLabel} · ${photo.spot}`;
 
                 return (
-                  <div
+                  <article
                     key={photo.id}
-                    className={`photo-card ${isSelected ? 'photo-card-selected' : ''}`}
+                    className={`photo-card ${isSelected ? 'is-selected' : ''}`}
                     onClick={() => {
-                      if (isAdmin) {
+                      if (isSelecting) {
                         toggleSelectPhoto(photo.id);
                       } else {
                         setSelectedIndex(index);
@@ -656,41 +710,40 @@ export default function App() {
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        if (isAdmin) toggleSelectPhoto(photo.id);
+                        if (isSelecting) toggleSelectPhoto(photo.id);
                         else setSelectedIndex(index);
                       }
                     }}
                     aria-label={
-                      isAdmin
+                      isSelecting
                         ? `${isSelected ? 'Deselect' : 'Select'} ${displayName}`
                         : `Open ${displayName}`
                     }
-                    aria-pressed={isAdmin ? isSelected : undefined}
+                    aria-pressed={isSelecting ? isSelected : undefined}
                   >
-                    <div className="photo-frame">
-                      {isAdmin && (
+                    <div className="photo-media">
+                      {isSelecting && (
                         <>
-                          <input
-                            type="checkbox"
-                            className="photo-checkbox"
-                            checked={isSelected}
-                            onChange={() => toggleSelectPhoto(photo.id)}
-                            onClick={(e) => e.stopPropagation()}
-                            aria-label={`Select ${displayName}`}
-                          />
+                          <span
+                            className={`select-indicator ${isSelected ? 'is-checked' : ''}`}
+                            aria-hidden="true"
+                          >
+                            {isSelected && <IconCheck size={13} />}
+                          </span>
                           <button
                             type="button"
-                            className="photo-zoom-btn"
+                            className="card-expand-btn"
                             onClick={(e) => {
                               e.stopPropagation();
                               setSelectedIndex(index);
                             }}
-                            aria-label={`Preview ${displayName}`}
+                            aria-label={`View ${displayName}`}
                           >
-                            ⤢
+                            <IconExpand size={13} />
                           </button>
                         </>
                       )}
+
                       <img
                         src={getPhotoThumbUrl(photo)}
                         alt={displayName}
@@ -698,17 +751,17 @@ export default function App() {
                         decoding="async"
                       />
                     </div>
-                    <div className="photo-caption">
-                      <span className="photo-spot-line">
-                        {dayLabel} · {photo.spot}
-                      </span>
-                      <span className="photo-meta">
-                        {[photo.uploaderName, formatBytes(photo.sizeBytes ?? photo.size)]
-                          .filter(Boolean)
-                          .join(' · ')}
+
+                    <div className="photo-footer">
+                      <span
+                        className={`photo-pill ${
+                          photo.bucket === 'unsorted' ? 'photo-pill-amber' : ''
+                        }`}
+                      >
+                        {pillText}
                       </span>
                     </div>
-                  </div>
+                  </article>
                 );
               })}
             </section>
@@ -717,12 +770,12 @@ export default function App() {
               <div className="load-more-wrap">
                 <button
                   type="button"
-                  className="btn-outline"
+                  className="btn-secondary"
                   onClick={() => fetchPhotos({ cursor: nextCursor, append: true })}
                   disabled={loadingMore}
                 >
                   {loadingMore
-                    ? 'Loading more...'
+                    ? 'Loading more…'
                     : `Load more (${items.length} of ${total})`}
                 </button>
               </div>
@@ -731,24 +784,44 @@ export default function App() {
         )}
       </main>
 
-      <footer className="footer">
-        <p>Offline hotspot trip gallery</p>
-      </footer>
-
+      {/* Full-screen lightbox */}
       {selectedIndex !== null && (
         <Lightbox
           photos={items}
           index={selectedIndex}
           onClose={() => setSelectedIndex(null)}
           onNavigate={setSelectedIndex}
+          onNotify={showToast}
         />
       )}
 
-      {isAdmin && selectedIdList.length > 0 && (
-        <MoveBar
+      {/* Upload bottom sheet */}
+      <UploadSheet
+        open={uploadOpen}
+        uploaderName={uploaderName}
+        onSaveUploaderName={handleSaveUploader}
+        defaultDayKey={defaultUploadDay}
+        onClose={() => setUploadOpen(false)}
+        onUploaded={handleRefresh}
+        onNotify={showToast}
+      />
+
+      {/* Family Select floating bottom bar */}
+      {!isAdmin && familySelectMode && (
+        <FamilySelectBar
+          selectedPhotos={selectedPhotos}
+          onCancel={handleCancelFamilySelect}
+          onNotify={showToast}
+        />
+      )}
+
+      {/* Organizer Selection bottom bar (only after silent unlock + PIN) */}
+      {isAdmin && (
+        <AdminSelectionBar
           selectedIds={selectedIdList}
           adminToken={adminToken}
           onClearSelection={handleClearSelection}
+          onLock={handleAdminLock}
           onMoved={handleMoved}
           onDeleted={handleDeleted}
           onUnauthorized={handleAdminUnauthorized}
@@ -760,49 +833,6 @@ export default function App() {
           onAuthenticated={handleAdminAuthenticated}
           onClose={() => setShowPinModal(false)}
         />
-      )}
-
-      {showNamePrompt && (
-        <div
-          className="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="name-modal-title"
-        >
-          <form className="modal-card" onSubmit={handleSaveName}>
-            <h2 id="name-modal-title">Who&apos;s sharing photos?</h2>
-            <p className="modal-hint">
-              Saved on this phone so you don&apos;t have to re-type it every time.
-            </p>
-            <input
-              type="text"
-              className="field-control"
-              value={nameDraft}
-              onChange={(e) => setNameDraft(e.target.value)}
-              placeholder="e.g., Atharva, Mom, Dad"
-              maxLength={50}
-              autoFocus
-            />
-            <div className="modal-actions">
-              {uploaderName && (
-                <button
-                  type="button"
-                  className="btn-ghost"
-                  onClick={() => setShowNamePrompt(false)}
-                >
-                  Cancel
-                </button>
-              )}
-              <button
-                type="submit"
-                className="btn-primary"
-                disabled={!nameDraft.trim()}
-              >
-                Save Name
-              </button>
-            </div>
-          </form>
-        </div>
       )}
     </div>
   );

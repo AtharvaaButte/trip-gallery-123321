@@ -1,13 +1,15 @@
 import { useState } from 'react';
 import { ITINERARY, getSpotsForDay } from '../../../shared/itinerary.js';
 import { apiUrl } from '../config/api.js';
+import { IconLock, IconTrash } from './Icons.jsx';
 
 const CUSTOM_SPOT_OPTION = '__custom__';
 
-export default function MoveBar({
+export default function AdminSelectionBar({
   selectedIds,
   adminToken,
   onClearSelection,
+  onLock,
   onMoved,
   onDeleted,
   onUnauthorized,
@@ -59,7 +61,7 @@ export default function MoveBar({
         : null;
 
       if (response.status === 401 || response.status === 503) {
-        onUnauthorized?.(payload?.error || 'Admin session expired. Please unlock again.');
+        onUnauthorized?.(payload?.error || 'Session expired. Please unlock again.');
         return;
       }
 
@@ -67,12 +69,9 @@ export default function MoveBar({
         throw new Error(payload?.error || `Move failed (${response.status})`);
       }
 
-      const movedCount = typeof payload?.movedCount === 'number' ? payload.movedCount : 0;
-      const errors = Array.isArray(payload?.errors) ? payload.errors : [];
-
       onMoved?.({
-        movedCount,
-        errors,
+        movedCount: typeof payload?.movedCount === 'number' ? payload.movedCount : 0,
+        errors: Array.isArray(payload?.errors) ? payload.errors : [],
         targetDay,
         targetSpot: resolvedSpot || 'Unsorted',
       });
@@ -97,9 +96,7 @@ export default function MoveBar({
           Accept: 'application/json',
           Authorization: `Bearer ${adminToken}`,
         },
-        body: JSON.stringify({
-          photoIds: selectedIds,
-        }),
+        body: JSON.stringify({ photoIds: selectedIds }),
       });
 
       const contentType = response.headers.get('content-type') || '';
@@ -109,7 +106,7 @@ export default function MoveBar({
 
       if (response.status === 401 || response.status === 503) {
         setConfirmDeleteOpen(false);
-        onUnauthorized?.(payload?.error || 'Admin session expired. Please unlock again.');
+        onUnauthorized?.(payload?.error || 'Session expired. Please unlock again.');
         return;
       }
 
@@ -133,26 +130,37 @@ export default function MoveBar({
 
   return (
     <>
-      <div className="move-bar" role="region" aria-label="Manage selected photos">
-        <div className="move-bar-inner">
-          <div className="move-bar-top">
-            <strong className="move-bar-count">
-              {selectedIds.length} selected — Move to:
+      <div className="floating-bar admin-select-bar" role="region" aria-label="Manage selected photos">
+        <div className="floating-bar-inner">
+          <div className="admin-bar-top">
+            <strong className="admin-bar-count">
+              {selectedIds.length} selected · Move to Day / Spot
             </strong>
-            <button
-              type="button"
-              className="move-bar-clear"
-              onClick={onClearSelection}
-              disabled={isBusy}
-            >
-              Clear
-            </button>
+            <div className="admin-bar-top-links">
+              <button
+                type="button"
+                className="text-link"
+                onClick={onClearSelection}
+                disabled={isBusy}
+              >
+                Clear
+              </button>
+              <button
+                type="button"
+                className="text-link text-link-lock"
+                onClick={onLock}
+                disabled={isBusy}
+              >
+                <IconLock size={13} />
+                Lock
+              </button>
+            </div>
           </div>
 
-          <div className="move-bar-controls">
+          <div className="admin-bar-controls">
             <select
               aria-label="Target day"
-              className="field-control move-control"
+              className="field-control admin-control"
               value={targetDay}
               onChange={handleDayChange}
               disabled={isBusy}
@@ -168,7 +176,7 @@ export default function MoveBar({
             {targetDay !== 'extras' && (
               <select
                 aria-label="Target spot"
-                className="field-control move-control"
+                className="field-control admin-control"
                 value={selectedSpot}
                 onChange={(e) => setSelectedSpot(e.target.value)}
                 disabled={isBusy}
@@ -187,7 +195,7 @@ export default function MoveBar({
               <input
                 type="text"
                 aria-label="Custom target spot"
-                className="field-control move-control"
+                className="field-control admin-control"
                 value={customSpot}
                 onChange={(e) => setCustomSpot(e.target.value)}
                 placeholder="Custom spot (blank → Unsorted)"
@@ -196,28 +204,29 @@ export default function MoveBar({
               />
             )}
 
-            <div className="move-action-buttons">
+            <div className="admin-action-buttons">
               <button
                 type="button"
-                className="btn-primary move-submit-btn"
+                className="btn-primary bar-btn"
                 onClick={handleMove}
                 disabled={isBusy || selectedIds.length === 0}
               >
-                {busyAction === 'move' ? 'Moving...' : 'Move selected'}
+                {busyAction === 'move' ? 'Moving...' : 'Move'}
               </button>
               <button
                 type="button"
-                className="btn-danger-solid move-delete-btn"
+                className="btn-danger bar-btn"
                 onClick={() => setConfirmDeleteOpen(true)}
                 disabled={isBusy || selectedIds.length === 0}
               >
-                {busyAction === 'delete' ? 'Deleting...' : 'Delete selected'}
+                <IconTrash size={15} />
+                <span>{busyAction === 'delete' ? 'Deleting...' : 'Delete selected'}</span>
               </button>
             </div>
           </div>
 
           {actionError && (
-            <p className="move-bar-error" role="alert">
+            <p className="bar-error" role="alert">
               {actionError}
             </p>
           )}
@@ -237,8 +246,9 @@ export default function MoveBar({
               Delete {selectedIds.length} {selectedIds.length === 1 ? 'photo' : 'photos'}?
             </h2>
             <p className="modal-hint">
-              This permanently removes the selected {selectedIds.length === 1 ? 'file' : 'files'}{' '}
-              from storage and the gallery database.
+              This permanently removes the selected{' '}
+              {selectedIds.length === 1 ? 'photo' : 'photos'} from storage and the album
+              database.
             </p>
             <div className="modal-actions">
               <button
@@ -251,7 +261,7 @@ export default function MoveBar({
               </button>
               <button
                 type="button"
-                className="btn-danger-solid"
+                className="btn-danger"
                 onClick={handleConfirmDelete}
                 disabled={isBusy}
               >

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { apiUrl } from '../config/api.js';
+import { IconLock } from './Icons.jsx';
 
 export default function AdminPinModal({ onAuthenticated, onClose }) {
   const [pin, setPin] = useState('');
@@ -30,9 +31,7 @@ export default function AdminPinModal({ onAuthenticated, onClose }) {
         : null;
 
       if (!response.ok) {
-        throw new Error(
-          payload?.error || `Authentication failed (${response.status})`,
-        );
+        throw new Error(payload?.error || `Authentication failed (${response.status})`);
       }
 
       if (!payload?.token) {
@@ -44,7 +43,7 @@ export default function AdminPinModal({ onAuthenticated, onClose }) {
         expiresAt: payload.expiresAt || null,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to verify admin PIN.');
+      setError(err instanceof Error ? err.message : 'Unable to verify PIN.');
     } finally {
       setSubmitting(false);
     }
@@ -63,17 +62,23 @@ export default function AdminPinModal({ onAuthenticated, onClose }) {
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
       >
-        <h2 id="admin-pin-title">Admin Mode</h2>
+        <div className="modal-title-row">
+          <span className="modal-icon-badge" aria-hidden="true">
+            <IconLock size={16} />
+          </span>
+          <h2 id="admin-pin-title">Enter PIN</h2>
+        </div>
         <p className="modal-hint">
-          Enter the admin PIN to select and move photos between days and spots.
+          Unlock organizer tools to move or delete photos.
         </p>
 
         <input
           type="password"
-          className="field-control"
+          inputMode="numeric"
+          className="field-control pin-input"
           value={pin}
           onChange={(e) => setPin(e.target.value)}
-          placeholder="Admin PIN"
+          placeholder="••••"
           autoComplete="current-password"
           autoFocus
           disabled={submitting}
@@ -99,7 +104,7 @@ export default function AdminPinModal({ onAuthenticated, onClose }) {
             className="btn-primary"
             disabled={!pin.trim() || submitting}
           >
-            {submitting ? 'Verifying...' : 'Unlock'}
+            {submitting ? 'Checking...' : 'Unlock'}
           </button>
         </div>
       </form>

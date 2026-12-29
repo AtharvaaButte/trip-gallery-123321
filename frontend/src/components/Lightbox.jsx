@@ -1,6 +1,15 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getDayByKey } from '../../../shared/itinerary.js';
 import { getPhotoFileUrl } from '../config/api.js';
+import { downloadSinglePhoto, sharePhotos } from '../utils/mediaActions.js';
+import {
+  IconCheck,
+  IconChevronLeft,
+  IconChevronRight,
+  IconDownload,
+  IconShare,
+  IconX,
+} from './Icons.jsx';
 
 function formatBytes(bytes) {
   const value = Number(bytes);
@@ -18,10 +27,19 @@ function formatDate(mtimeMs) {
   });
 }
 
-export default function Lightbox({ photos, index, onClose, onNavigate }) {
+export default function Lightbox({ photos, index, onClose, onNavigate, onNotify }) {
   const touchStartX = useRef(null);
+  const movedRef = useRef(false);
+
+  const [showCaption, setShowCaption] = useState(true);
+  const [downloadState, setDownloadState] = useState('idle'); // 'idle' | 'saving' | 'saved'
+
   const photo = photos[index];
   const hasMultiple = photos.length > 1;
+
+  useEffect(() => {
+    setDownloadState('idle');
+  }, [photo?.id]);
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
@@ -59,7 +77,16 @@ export default function Lightbox({ photos, index, onClose, onNavigate }) {
   }
 
   function handleTouchStart(event) {
+    movedRef.current = false;
     touchStartX.current = event.changedTouches[0]?.clientX ?? null;
+  }
+
+  function handleTouchMove(event) {
+    if (touchStartX.current === null) return;
+    const x = event.changedTouches[0]?.clientX ?? touchStartX.current;
+    if (Math.abs(x - touchStartX.current) > 10) {
+      movedRef.current = true;
+    }
   }
 
   function handleTouchEnd(event) {
@@ -74,52 +101,118 @@ export default function Lightbox({ photos, index, onClose, onNavigate }) {
     }
   }
 
+  function handleStageClick() {
+    if (movedRef.current) {
+      movedRef.current = false;
+      return;
+    }
+    setShowCaption((prev) => !prev);
+  }
+
+  async function handleDownload() {
+    if (downloadState === 'saving') return;
+    setDownloadState('saving');
+    try {
+      await downloadSinglePhoto(photo);
+      setDownloadState('saved');
+      onNotify?.({
+        type: 'success',
+        message: 'Photo saved to device.',
+      });
+      setTimeout(() => {
+        setDownloadState((curr) => (curr === 'saved' ? 'idle' : curr));
+      }, 2200);
+    } catch {
+      setDownloadState('idle');
+      onNotify?.({
+        type: 'error',
+        message: 'Could not download photo.',
+      });
+    }
+  }
+
+  async function handleShare() {
+    try {
+      const result = await sharePhotos([photo]);
+      if (result.mode === 'copied') {
+        onNotify?.({ type: 'success', message: 'Photo link copied to clipboard.' });
+      } else if (result.mode === 'open' && result.url) {
+        window.open(result.url, '_blank', 'noopener');
+      }
+    } catch {
+      onNotify?.({ type: 'error', message: 'Could not share photo.' });
+    }
+  }
+
   return (
     <div
       className="lightbox"
       role="dialog"
       aria-modal="true"
       aria-label={`Photo viewer: ${displayName}`}
-      onClick={onClose}
     >
-      <div className="lightbox-topbar" onClick={(e) => e.stopPropagation()}>
+      <div className="lightbox-topbar">
         <span className="lightbox-counter">
           {index + 1} / {photos.length}
         </span>
+
         <div className="lightbox-topbar-actions">
-          <a
-            href={src}
-            download={displayName}
-            className="lightbox-btn"
-            aria-label={`Download ${displayName}`}
-          >
-            Save
-          </a>
           <button
             type="button"
-            className="lightbox-btn lightbox-close"
+            className="lightbox-icon-btn"
+            onClick={handleShare}
+            aria-label="Share photo"
+          >
+            <IconShare size={18} />
+          </button>
+
+          <button
+            type="button"
+            className={`lightbox-icon-btn lightbox-download-btn ${
+              downloadState === 'saved' ? 'is-saved' : ''
+            }`}
+            onClick={handleDownload}
+            disabled={downloadState === 'saving'}
+            aria-label={downloadState === 'saved' ? 'Saved' : 'Download photo'}
+          >
+            {downloadState === 'saved' ? (
+              <span className="check-pop">
+                <IconCheck size={18} />
+              </span>
+            ) : (
+              <IconDownload size={18} />
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="lightbox-icon-btn"
             onClick={onClose}
             aria-label="Close viewer"
           >
-            ✕
+            <IconX size={19} />
           </button>
         </div>
       </div>
 
       <div
         className="lightbox-stage"
-        onClick={(e) => e.stopPropagation()}
+        onClick={handleStageClick}
         onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
       >
         {hasMultiple && (
           <button
             type="button"
             className="lightbox-nav lightbox-prev"
-            onClick={goPrev}
+            onClick={(e) => {
+              e.stopPropagation();
+              goPrev();
+            }}
             aria-label="Previous photo"
           >
-            ‹
+            <IconChevronLeft size={26} />
           </button>
         )}
 
@@ -129,22 +222,25 @@ export default function Lightbox({ photos, index, onClose, onNavigate }) {
           <button
             type="button"
             className="lightbox-nav lightbox-next"
-            onClick={goNext}
+            onClick={(e) => {
+              e.stopPropagation();
+              goNext();
+            }}
             aria-label="Next photo"
           >
-            ›
+            <IconChevronRight size={26} />
           </button>
         )}
       </div>
 
-      <div className="lightbox-footer" onClick={(e) => e.stopPropagation()}>
+      <div className={`lightbox-footer ${showCaption ? 'caption-visible' : 'caption-hidden'}`}>
         <div className="lightbox-tags">
           <span className="lightbox-tag">{dayLabel}</span>
-          <span className={`lightbox-tag ${photo.bucket === 'unsorted' ? 'lightbox-tag-muted' : ''}`}>
+          <span className={`lightbox-tag ${photo.bucket === 'unsorted' ? 'lightbox-tag-amber' : ''}`}>
             {photo.spot}
           </span>
           {photo.uploaderName && (
-            <span className="lightbox-tag lightbox-tag-uploader">by {photo.uploaderName}</span>
+            <span className="lightbox-tag lightbox-tag-soft">by {photo.uploaderName}</span>
           )}
         </div>
         <p className="lightbox-name">{displayName}</p>
