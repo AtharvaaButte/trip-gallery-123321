@@ -5,6 +5,7 @@ import Lightbox from './components/Lightbox.jsx';
 import MoveBar from './components/MoveBar.jsx';
 import UploadPanel from './components/UploadPanel.jsx';
 import { API_BASE_URL, apiUrl, getPhotoThumbUrl } from './config/api.js';
+import { useTapUnlock } from './hooks/useTapUnlock.js';
 
 const UPLOADER_STORAGE_KEY = 'trip-gallery:uploader-name';
 const ADMIN_SESSION_KEY = 'trip-gallery:admin-session';
@@ -203,7 +204,18 @@ export default function App() {
     fetchFacets();
   }, [fetchFacets, fetchPhotos]);
 
+  const handleRecentUnlock = useCallback(() => {
+    if (!isAdmin) {
+      setShowPinModal(true);
+    }
+  }, [isAdmin]);
+
+  const { registerTap: registerRecentTap } = useTapUnlock(handleRecentUnlock);
+
   function handleTabChange(nextTab) {
+    if (nextTab === 'recent') {
+      registerRecentTap();
+    }
     setActiveTab(nextTab);
     setSelectedSpot('');
   }
@@ -309,6 +321,25 @@ export default function App() {
     handleRefresh();
   }
 
+  function handleDeleted({ deletedCount, errors }) {
+    setSelectedIds(new Set());
+    setSelectedIndex(null);
+
+    if (errors && errors.length > 0) {
+      setAdminBanner({
+        type: 'partial',
+        message: `Deleted ${deletedCount} ${deletedCount === 1 ? 'photo' : 'photos'} (${errors.length} failed).`,
+      });
+    } else {
+      setAdminBanner({
+        type: 'success',
+        message: `Deleted ${deletedCount} ${deletedCount === 1 ? 'photo' : 'photos'}.`,
+      });
+    }
+
+    handleRefresh();
+  }
+
   // Combine preset spots for selected day with any custom spots in DB.
   const spotFilterOptions = useMemo(() => {
     if (!selectedDay || activeTab === 'unsorted') return [];
@@ -365,26 +396,17 @@ export default function App() {
             </span>
           </div>
 
-          <div className="topbar-actions">
-            <button
-              type="button"
-              className={`admin-toggle-btn ${isAdmin ? 'admin-toggle-active' : ''}`}
-              onClick={handleAdminToggle}
-            >
-              {isAdmin ? 'Lock Admin' : 'Admin'}
-            </button>
-            <button
-              type="button"
-              className="refresh-btn"
-              onClick={handleRefresh}
-              disabled={isBusy}
-            >
-              <span className={`refresh-icon ${isBusy ? 'spin' : ''}`} aria-hidden="true">
-                ↻
-              </span>
-              {refreshing ? 'Refreshing' : 'Refresh'}
-            </button>
-          </div>
+          <button
+            type="button"
+            className="refresh-btn"
+            onClick={handleRefresh}
+            disabled={isBusy}
+          >
+            <span className={`refresh-icon ${isBusy ? 'spin' : ''}`} aria-hidden="true">
+              ↻
+            </span>
+            {refreshing ? 'Refreshing' : 'Refresh'}
+          </button>
         </div>
       </header>
 
@@ -728,6 +750,7 @@ export default function App() {
           adminToken={adminToken}
           onClearSelection={handleClearSelection}
           onMoved={handleMoved}
+          onDeleted={handleDeleted}
           onUnauthorized={handleAdminUnauthorized}
         />
       )}

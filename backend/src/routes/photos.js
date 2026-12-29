@@ -6,6 +6,7 @@ import multer from 'multer';
 import { isValidDayKey } from '../../../shared/itinerary.js';
 import {
   applyPhotoMovesTransaction,
+  deletePhotosTransaction,
   getPhotoById,
   getPhotoFacets,
   insertPhotoRecord,
@@ -413,6 +414,118 @@ router.post('/photos/move', requireAdmin, async (req, res, next) => {
       }
     }
     return next(dbErr);
+  }
+});
+
+async function executePhotoDeletes(rawIds) {
+  const seenIds = new Set();
+  const photoIds = [];
+  const errors = [];
+
+  for (const rawId of rawIds) {
+    const parsed = Number(rawId);
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      errors.push({ photoId: rawId, error: 'Invalid photo ID.' });
+      continue;
+    }
+    if (!seenIds.has(parsed)) {
+      seenIds.add(parsed);
+      photoIds.push(parsed);
+    }
+  }
+
+  const readyToDelete = [];
+
+  for (const id of photoIds) {
+    const photo = getPhotoById(id);
+    if (!photo) {
+      errors.push({ photoId: id, error: 'Photo not found.' });
+      continue;
+    }
+
+    const resolved = await resolveSafeRelativePhotoPath(photo.relativePath);
+    if (resolved.error) {
+      // Allow deleting stale DB rows whose underlying file is already missing on disk.
+      if (resolved.status === 404) {
+        readyToDelete.push({ id: photo.id, filePath: null });
+        continue;
+      }
+      errors.push({ photoId: id, error: resolved.error });
+      continue;
+    }
+
+    readyToDelete.push({ id: photo.id, filePath: resolved.filePath });
+  }
+
+  if (readyToDelete.length === 0) {
+    return {
+      deletedCount: 0,
+      deletedIds: [],
+      errors,
+    };
+  }
+
+  const deletedIds = deletePhotosTransaction(readyToDelete.map((entry) => entry.id));
+  const deletedIdSet = new Set(deletedIds);
+
+  for (const entry of readyToDelete) {
+    if (!deletedIdSet.has(entry.id)) continue;
+
+    if (entry.filePath) {
+      try {
+        await fs.unlink(entry.filePath);
+      } catch (unlinkErr) {
+        if (!unlinkErr || unlinkErr.code !== 'ENOENT') {
+          errors.push({
+            photoId: entry.id,
+            error: unlinkErr?.message || 'Deleted from database, but failed to remove file.',
+          });
+        }
+      }
+    }
+
+    await invalidateThumbnail(entry.id);
+  }
+
+  return {
+    deletedCount: deletedIds.length,
+    deletedIds,
+    errors,
+  };
+}
+
+router.post('/photos/delete', requireAdmin, async (req, res, next) => {
+  const rawIds = req.body?.photoIds;
+  if (!Array.isArray(rawIds) || rawIds.length === 0) {
+    return res.status(400).json({ error: 'photoIds must be a non-empty array of photo IDs.' });
+  }
+
+  try {
+    const result = await executePhotoDeletes(rawIds);
+    const status =
+      result.deletedCount === 0 && result.errors.length > 0 ? 404 : 200;
+    return res.status(status).json(result);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.delete('/photos/:id', requireAdmin, async (req, res, next) => {
+  const id = parsePhotoId(req.params.id);
+  if (!id) {
+    return res.status(400).json({ error: 'Invalid photo ID.' });
+  }
+
+  try {
+    const result = await executePhotoDeletes([id]);
+    if (result.deletedCount === 0) {
+      const firstError = result.errors[0]?.error || 'Photo not found.';
+      const status = firstError === 'Forbidden path' ? 403 : 404;
+      return res.status(status).json({ error: firstError, ...result });
+    }
+    return res.status(200).json(result);
+  } catch (err) {
+    return next(err);
   }
 });
 

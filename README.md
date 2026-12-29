@@ -18,7 +18,7 @@ trip-gallery/
 │   │   ├── routes/
 │   │   │   ├── health.js        # GET /api/health
 │   │   │   ├── admin.js         # POST /api/admin/auth, GET /api/admin/summary
-│   │   │   └── photos.js        # GET/POST /api/photos, /move, /facets, /:id/file, /:id/thumb
+│   │   │   └── photos.js        # GET/POST /api/photos, /move, /delete, /:id, /facets, /file, /thumb
 │   │   └── services/
 │   │       ├── adminAuth.js     # ADMIN_PIN verification & HMAC-signed Bearer token middleware
 │   │       ├── db.js            # SQLite schema, filters, pagination, summary & move transaction
@@ -33,8 +33,10 @@ trip-gallery/
 │   │   ├── components/
 │   │   │   ├── AdminPinModal.jsx # PIN unlock modal for Admin mode
 │   │   │   ├── Lightbox.jsx     # Full-screen viewer (tags, swipe, next/prev, Save)
-│   │   │   ├── MoveBar.jsx      # Sticky bottom Move-to action bar in Admin mode
+│   │   │   ├── MoveBar.jsx      # Sticky bottom Move-to & Delete action bar in Admin mode
 │   │   │   └── UploadPanel.jsx  # Day/Spot form, uploader chip, previews & progress
+│   │   ├── hooks/
+│   │   │   └── useTapUnlock.js  # Reusable multi-tap unlock handler
 │   │   ├── App.jsx              # Gallery, filters, Admin mode & uploader modal
 │   │   ├── App.css
 │   │   └── main.jsx
@@ -84,8 +86,12 @@ trip-gallery/
 | `POST` | `/api/admin/auth` | Verifies `{ pin }` against `ADMIN_PIN` (constant-time compare) and returns a short-lived HMAC-signed `{ token, expiresAt }`. Returns `503` if `ADMIN_PIN` is unset. |
 | `GET` | `/api/admin/summary` | *(Admin auth required)* Returns `{ total, byBucket, byDay, bySpot }` counts from SQLite. |
 | `POST` | `/api/photos/move` | *(Admin auth required)* Moves `{ photoIds, targetDay, targetSpot? }` safely between `<PHOTO_DIR>/<dayKey>/<spot-slug>/` and `<PHOTO_DIR>/unsorted/<dayKey>/`, deduplicates filenames, updates SQLite inside a transaction (rolling back moved files on DB error), invalidates cached thumbnails, and returns `{ movedCount, items, errors }`. |
+| `DELETE` | `/api/photos/:id` | *(Admin auth required)* Deletes a single photo row from SQLite, removes its file from `PHOTO_DIR` (path-traversal guarded; missing files ignored gracefully), and clears its cached thumbnail. |
+| `POST` | `/api/photos/delete` | *(Admin auth required)* Bulk-deletes `{ photoIds: number[] }` inside a SQLite transaction, removes files safely from `PHOTO_DIR`, clears cached thumbnails, and returns `{ deletedCount, deletedIds, errors }`. |
 
 Admin endpoints accept either `Authorization: Bearer <token>` (from `POST /api/admin/auth`) or `x-admin-pin: <pin>`. If `ADMIN_PIN` is unset on the server, all admin routes fail closed with `503 Service Unavailable`.
+
+> **Admin access (UI):** No Admin button is shown in the header. Tap the **Recent** tab 5 times quickly to open the PIN prompt (`ADMIN_PIN`). Use **Exit Admin** in the Admin bar to lock back to normal mode.
 
 Example upload:
 

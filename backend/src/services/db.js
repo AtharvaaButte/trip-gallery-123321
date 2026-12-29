@@ -407,3 +407,32 @@ export function applyPhotoMovesTransaction(updates) {
     throw err;
   }
 }
+
+export function deletePhotosTransaction(ids) {
+  if (!Array.isArray(ids) || ids.length === 0) {
+    return [];
+  }
+
+  const db = getDb();
+  const deleteStmt = db.prepare('DELETE FROM photos WHERE id = ?');
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const deletedIds = [];
+    for (const id of ids) {
+      const result = deleteStmt.run(id);
+      if (Number(result.changes) > 0) {
+        deletedIds.push(id);
+      }
+    }
+    db.exec('COMMIT;');
+    return deletedIds;
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // Ignore rollback error if transaction already closed.
+    }
+    throw err;
+  }
+}
