@@ -17,11 +17,13 @@ trip-gallery/
 │   │   ├── server.js            # Initializes SQLite, reconciles loose files, binds HOST:PORT
 │   │   ├── routes/
 │   │   │   ├── health.js        # GET /api/health
-│   │   │   └── photos.js        # GET/POST /api/photos, /facets, /:id/file, /:id/thumb
+│   │   │   ├── admin.js         # POST /api/admin/auth, GET /api/admin/summary
+│   │   │   └── photos.js        # GET/POST /api/photos, /move, /facets, /:id/file, /:id/thumb
 │   │   └── services/
-│   │       ├── db.js            # SQLite schema (photos table), filters & cursor pagination
+│   │       ├── adminAuth.js     # ADMIN_PIN verification & HMAC-signed Bearer token middleware
+│   │       ├── db.js            # SQLite schema, filters, pagination, summary & move transaction
 │   │       ├── storage.js       # Safe upload staging, folder routing, reconcile & traversal guards
-│   │       └── thumbs.js        # Cached thumbnails in backend/cache/thumbs (safe fallback to original)
+│   │       └── thumbs.js        # Cached thumbnails & invalidation on move
 │   ├── .env.example
 │   └── package.json
 ├── frontend/                    # Vite + React mobile-first gallery
@@ -29,9 +31,11 @@ trip-gallery/
 │   │   ├── config/
 │   │   │   └── api.js           # Single API_BASE_URL helper (VITE_API_BASE_URL)
 │   │   ├── components/
+│   │   │   ├── AdminPinModal.jsx # PIN unlock modal for Admin mode
 │   │   │   ├── Lightbox.jsx     # Full-screen viewer (tags, swipe, next/prev, Save)
+│   │   │   ├── MoveBar.jsx      # Sticky bottom Move-to action bar in Admin mode
 │   │   │   └── UploadPanel.jsx  # Day/Spot form, uploader chip, previews & progress
-│   │   ├── App.jsx              # Recent/Extras tabs, filter pills, pagination & uploader modal
+│   │   ├── App.jsx              # Gallery, filters, Admin mode & uploader modal
 │   │   ├── App.css
 │   │   └── main.jsx
 │   ├── index.html
@@ -77,6 +81,11 @@ trip-gallery/
 | `POST` | `/api/photos` | `multipart/form-data` upload. Requires `uploaderName`, `dayKey` (`day_0`..`day_10` or `extras`), and `photos` files (up to 30/batch). Optional `spot`. Returns `201 Created` with `{ uploadedCount, items, files }`. |
 | `GET` | `/api/photos/:id/file` | Serves original image by SQLite `id` (path-traversal guarded). |
 | `GET` | `/api/photos/:id/thumb` | Serves cached thumbnail from `backend/cache/thumbs/` (or original fallback). |
+| `POST` | `/api/admin/auth` | Verifies `{ pin }` against `ADMIN_PIN` (constant-time compare) and returns a short-lived HMAC-signed `{ token, expiresAt }`. Returns `503` if `ADMIN_PIN` is unset. |
+| `GET` | `/api/admin/summary` | *(Admin auth required)* Returns `{ total, byBucket, byDay, bySpot }` counts from SQLite. |
+| `POST` | `/api/photos/move` | *(Admin auth required)* Moves `{ photoIds, targetDay, targetSpot? }` safely between `<PHOTO_DIR>/<dayKey>/<spot-slug>/` and `<PHOTO_DIR>/unsorted/<dayKey>/`, deduplicates filenames, updates SQLite inside a transaction (rolling back moved files on DB error), invalidates cached thumbnails, and returns `{ movedCount, items, errors }`. |
+
+Admin endpoints accept either `Authorization: Bearer <token>` (from `POST /api/admin/auth`) or `x-admin-pin: <pin>`. If `ADMIN_PIN` is unset on the server, all admin routes fail closed with `503 Service Unavailable`.
 
 Example upload:
 
@@ -106,7 +115,7 @@ curl -X POST http://<host>:4000/api/photos \
 3. Start the backend:
 
    ```bash
-   PHOTO_DIR="$HOME/storage/shared/TripGallery/temp" HOST=0.0.0.0 PORT=4000 node src/server.js
+   PHOTO_DIR="$HOME/storage/shared/TripGallery/temp" ADMIN_PIN="your-pin" HOST=0.0.0.0 PORT=4000 node src/server.js
    ```
 
 ### Backend Environment Variables (`backend/.env.example`)
@@ -118,6 +127,7 @@ curl -X POST http://<host>:4000/api/photos \
 | `PHOTO_DIR` | `$HOME/storage/shared/TripGallery/temp` | Root media directory |
 | `DB_PATH` | `backend/data/gallery.db` | SQLite database file path |
 | `MAX_UPLOAD_MB` | `25` | Per-file upload limit in MB |
+| `ADMIN_PIN` | *(empty — disabled)* | PIN required for Admin mode (`POST /api/admin/auth`, `GET /api/admin/summary`, `POST /api/photos/move`). Fails closed with `503` when empty. |
 | `CORS_ORIGIN` | *(empty)* | Comma-separated allowed origins (reflects request origin when empty) |
 
 ## Running Frontend (Vite + React)

@@ -1,5 +1,6 @@
 import os from 'node:os';
 import app from './app.js';
+import { isAdminConfigured } from './services/adminAuth.js';
 import { getDb, getDbPath } from './services/db.js';
 import { getMaxUploadMb, getPhotoDir, reconcilePhotoDir } from './services/storage.js';
 
@@ -52,6 +53,9 @@ async function start() {
     console.log(`  Photo Dir:  ${getPhotoDir()}`);
     console.log(`  DB Path:    ${getDbPath()}`);
     console.log(`  Max Upload: ${getMaxUploadMb()} MB per file`);
+    console.log(
+      `  Admin Mode: ${isAdminConfigured() ? 'enabled (ADMIN_PIN set)' : 'disabled (ADMIN_PIN not set)'}`,
+    );
   });
 }
 

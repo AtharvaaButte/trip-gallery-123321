@@ -68,3 +68,27 @@ export async function getOrCreateThumbnail(photo, sourceFilePath) {
     return null;
   }
 }
+
+export async function invalidateThumbnail(photoId) {
+  const thumbsDir = getThumbsDir();
+  const prefix = `${photoId}-`;
+  try {
+    const entries = await fs.readdir(thumbsDir);
+    await Promise.all(
+      entries
+        .filter((name) => name.startsWith(prefix))
+        .map(async (name) => {
+          try {
+            await fs.unlink(path.join(thumbsDir, name));
+          } catch {
+            // Ignore missing/locked cache files.
+          }
+        }),
+    );
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return;
+    }
+    // Best-effort cache invalidation only.
+  }
+}

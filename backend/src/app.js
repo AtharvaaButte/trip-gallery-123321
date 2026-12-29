@@ -1,5 +1,6 @@
 import cors from 'cors';
 import express from 'express';
+import adminRouter from './routes/admin.js';
 import healthRouter from './routes/health.js';
 import photosRouter from './routes/photos.js';
 
@@ -19,6 +20,7 @@ app.use(
 app.use(express.json());
 
 app.use('/api', healthRouter);
+app.use('/api/admin', adminRouter);
 app.use('/api', photosRouter);
 
 app.use((req, res) => {

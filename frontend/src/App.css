@@ -22,6 +22,190 @@ body {
   flex-direction: column;
 }
 
+.app-shell.has-move-bar {
+  padding-bottom: 132px;
+}
+
+/* Admin toolbar & banners */
+.admin-banner {
+  margin-top: 0;
+  margin-bottom: 12px;
+}
+
+.upload-banner-info {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+}
+
+.admin-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  border: 1px solid #d4d4d8;
+  background: #fafafa;
+}
+
+.admin-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.admin-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #18181b;
+  color: #ffffff;
+}
+
+.admin-selected-count {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #3f3f46;
+}
+
+.admin-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pill-danger {
+  border-color: #fca5a5;
+  color: #991b1b;
+  background: #fef2f2;
+}
+
+.photo-card-selected {
+  border-color: #18181b;
+  box-shadow: 0 0 0 2px #18181b;
+}
+
+.photo-checkbox {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 3;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  accent-color: #18181b;
+  cursor: pointer;
+}
+
+.photo-zoom-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(24, 24, 27, 0.72);
+  color: #ffffff;
+  font-size: 0.9rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.photo-zoom-btn:hover {
+  background: rgba(24, 24, 27, 0.92);
+}
+
+.modal-error {
+  margin: 8px 0 0;
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: #b91c1c;
+}
+
+/* Sticky bottom move bar */
+.move-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 60;
+  background: rgba(255, 255, 255, 0.97);
+  backdrop-filter: blur(10px);
+  border-top: 1px solid #d4d4d8;
+  box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.1);
+}
+
+.move-bar-inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 12px 14px calc(12px + env(safe-area-inset-bottom, 0px));
+}
+
+.move-bar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.move-bar-count {
+  font-size: 0.86rem;
+  color: #18181b;
+}
+
+.move-bar-clear {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: #52525b;
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.move-bar-controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+@media (min-width: 720px) {
+  .move-bar-controls {
+    display: flex;
+    align-items: center;
+  }
+
+  .move-control {
+    flex: 1;
+    min-width: 0;
+  }
+}
+
+.move-submit-btn {
+  grid-column: 1 / -1;
+  white-space: nowrap;
+}
+
+.move-bar-error {
+  margin: 8px 0 0;
+  font-size: 0.8rem;
+  color: #b91c1c;
+}
+
 /* Header */
 .topbar {
   position: sticky;
@@ -68,6 +252,39 @@ body {
   font-weight: 600;
   color: #52525b;
   white-space: nowrap;
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.admin-toggle-btn {
+  appearance: none;
+  border: 1px solid #d4d4d8;
+  background: #fafafa;
+  color: #3f3f46;
+  border-radius: 10px;
+  padding: 8px 12px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.admin-toggle-btn:hover {
+  background: #f4f4f5;
+}
+
+.admin-toggle-active {
+  background: #18181b;
+  border-color: #18181b;
+  color: #fafafa;
+}
+
+.admin-toggle-active:hover {
+  background: #27272a;
 }
 
 .refresh-btn {

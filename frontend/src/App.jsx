@@ -1,11 +1,42 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ITINERARY, getDayByKey, getSpotsForDay } from '../../shared/itinerary.js';
+import AdminPinModal from './components/AdminPinModal.jsx';
 import Lightbox from './components/Lightbox.jsx';
+import MoveBar from './components/MoveBar.jsx';
 import UploadPanel from './components/UploadPanel.jsx';
 import { API_BASE_URL, apiUrl, getPhotoThumbUrl } from './config/api.js';
 
 const UPLOADER_STORAGE_KEY = 'trip-gallery:uploader-name';
+const ADMIN_SESSION_KEY = 'trip-gallery:admin-session';
 const PAGE_LIMIT = 24;
+
+function readSavedAdminToken() {
+  try {
+    const raw = window.sessionStorage.getItem(ADMIN_SESSION_KEY);
+    if (!raw) return '';
+    const parsed = JSON.parse(raw);
+    if (!parsed?.token) return '';
+    if (parsed.expiresAt && Date.parse(parsed.expiresAt) <= Date.now()) {
+      window.sessionStorage.removeItem(ADMIN_SESSION_KEY);
+      return '';
+    }
+    return parsed.token;
+  } catch {
+    return '';
+  }
+}
+
+function saveAdminSession(session) {
+  try {
+    if (session?.token) {
+      window.sessionStorage.setItem(ADMIN_SESSION_KEY, JSON.stringify(session));
+    } else {
+      window.sessionStorage.removeItem(ADMIN_SESSION_KEY);
+    }
+  } catch {
+    // Ignore storage access errors.
+  }
+}
 
 function readSavedUploaderName() {
   try {
@@ -57,6 +88,15 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
   const [selectedIndex, setSelectedIndex] = useState(null);
+
+  // Admin mode state
+  const [adminToken, setAdminToken] = useState(readSavedAdminToken);
+  const [showPinModal, setShowPinModal] = useState(false);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [adminBanner, setAdminBanner] = useState(null); // { type, message }
+
+  const isAdmin = Boolean(adminToken);
+  const selectedIdList = useMemo(() => Array.from(selectedIds), [selectedIds]);
 
   const fetchFacets = useCallback(async () => {
     try {
@@ -201,6 +241,74 @@ export default function App() {
     setShowNamePrompt(false);
   }
 
+  function handleAdminToggle() {
+    if (isAdmin) {
+      setAdminToken('');
+      saveAdminSession(null);
+      setSelectedIds(new Set());
+      setAdminBanner(null);
+    } else {
+      setShowPinModal(true);
+    }
+  }
+
+  function handleAdminAuthenticated(session) {
+    setAdminToken(session.token);
+    saveAdminSession(session);
+    setShowPinModal(false);
+    setAdminBanner({
+      type: 'info',
+      message: 'Admin mode unlocked. Select photos to move them between days and spots.',
+    });
+  }
+
+  function handleAdminUnauthorized(message) {
+    setAdminToken('');
+    saveAdminSession(null);
+    setSelectedIds(new Set());
+    setAdminBanner({
+      type: 'error',
+      message: message || 'Admin session expired. Please unlock again.',
+    });
+    setShowPinModal(true);
+  }
+
+  function toggleSelectPhoto(id) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function handleSelectVisible() {
+    setSelectedIds(new Set(items.map((photo) => photo.id)));
+  }
+
+  function handleClearSelection() {
+    setSelectedIds(new Set());
+  }
+
+  function handleMoved({ movedCount, errors, targetDay, targetSpot }) {
+    const dayLabel = getDayByKey(targetDay)?.label || targetDay;
+    setSelectedIds(new Set());
+
+    if (errors && errors.length > 0) {
+      setAdminBanner({
+        type: 'partial',
+        message: `Moved ${movedCount} ${movedCount === 1 ? 'photo' : 'photos'} to ${dayLabel} · ${targetSpot} (${errors.length} failed).`,
+      });
+    } else {
+      setAdminBanner({
+        type: 'success',
+        message: `Moved ${movedCount} ${movedCount === 1 ? 'photo' : 'photos'} to ${dayLabel} · ${targetSpot}.`,
+      });
+    }
+
+    handleRefresh();
+  }
+
   // Combine preset spots for selected day with any custom spots in DB.
   const spotFilterOptions = useMemo(() => {
     if (!selectedDay || activeTab === 'unsorted') return [];
@@ -247,7 +355,7 @@ export default function App() {
   const isBusy = loading || refreshing;
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${isAdmin && selectedIdList.length > 0 ? 'has-move-bar' : ''}`}>
       <header className="topbar">
         <div className="topbar-inner">
           <div className="brand">
@@ -257,26 +365,90 @@ export default function App() {
             </span>
           </div>
 
-          <button
-            type="button"
-            className="refresh-btn"
-            onClick={handleRefresh}
-            disabled={isBusy}
-          >
-            <span className={`refresh-icon ${isBusy ? 'spin' : ''}`} aria-hidden="true">
-              ↻
-            </span>
-            {refreshing ? 'Refreshing' : 'Refresh'}
-          </button>
+          <div className="topbar-actions">
+            <button
+              type="button"
+              className={`admin-toggle-btn ${isAdmin ? 'admin-toggle-active' : ''}`}
+              onClick={handleAdminToggle}
+            >
+              {isAdmin ? 'Lock Admin' : 'Admin'}
+            </button>
+            <button
+              type="button"
+              className="refresh-btn"
+              onClick={handleRefresh}
+              disabled={isBusy}
+            >
+              <span className={`refresh-icon ${isBusy ? 'spin' : ''}`} aria-hidden="true">
+                ↻
+              </span>
+              {refreshing ? 'Refreshing' : 'Refresh'}
+            </button>
+          </div>
         </div>
       </header>
 
       <main className="main-content">
+        {adminBanner && (
+          <div
+            className={`upload-banner admin-banner upload-banner-${adminBanner.type}`}
+            role={adminBanner.type === 'error' ? 'alert' : 'status'}
+          >
+            <div className="upload-banner-body">
+              <p>{adminBanner.message}</p>
+            </div>
+            <button
+              type="button"
+              className="banner-dismiss"
+              onClick={() => setAdminBanner(null)}
+              aria-label="Dismiss message"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
         <UploadPanel
           uploaderName={uploaderName}
           onEditUploader={openNameEditor}
           onUploaded={handleRefresh}
         />
+
+        {isAdmin && (
+          <div className="admin-toolbar" aria-label="Admin selection controls">
+            <div className="admin-toolbar-left">
+              <span className="admin-badge">Admin Mode</span>
+              <span className="admin-selected-count">
+                {selectedIdList.length} selected
+              </span>
+            </div>
+            <div className="admin-toolbar-actions">
+              <button
+                type="button"
+                className="pill pill-sm"
+                onClick={handleSelectVisible}
+                disabled={items.length === 0}
+              >
+                Select visible
+              </button>
+              <button
+                type="button"
+                className="pill pill-sm"
+                onClick={handleClearSelection}
+                disabled={selectedIdList.length === 0}
+              >
+                Clear
+              </button>
+              <button
+                type="button"
+                className="pill pill-sm pill-danger"
+                onClick={handleAdminToggle}
+              >
+                Exit Admin
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Tabs */}
         <nav className="tabs-row" aria-label="Gallery view">
@@ -444,16 +616,59 @@ export default function App() {
               {items.map((photo, index) => {
                 const dayLabel = getDayByKey(photo.dayKey)?.label || photo.dayKey;
                 const displayName = photo.originalName || photo.filename || photo.name;
+                const isSelected = selectedIds.has(photo.id);
 
                 return (
-                  <button
+                  <div
                     key={photo.id}
-                    type="button"
-                    className="photo-card"
-                    onClick={() => setSelectedIndex(index)}
-                    aria-label={`Open ${displayName}`}
+                    className={`photo-card ${isSelected ? 'photo-card-selected' : ''}`}
+                    onClick={() => {
+                      if (isAdmin) {
+                        toggleSelectPhoto(photo.id);
+                      } else {
+                        setSelectedIndex(index);
+                      }
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        if (isAdmin) toggleSelectPhoto(photo.id);
+                        else setSelectedIndex(index);
+                      }
+                    }}
+                    aria-label={
+                      isAdmin
+                        ? `${isSelected ? 'Deselect' : 'Select'} ${displayName}`
+                        : `Open ${displayName}`
+                    }
+                    aria-pressed={isAdmin ? isSelected : undefined}
                   >
                     <div className="photo-frame">
+                      {isAdmin && (
+                        <>
+                          <input
+                            type="checkbox"
+                            className="photo-checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelectPhoto(photo.id)}
+                            onClick={(e) => e.stopPropagation()}
+                            aria-label={`Select ${displayName}`}
+                          />
+                          <button
+                            type="button"
+                            className="photo-zoom-btn"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedIndex(index);
+                            }}
+                            aria-label={`Preview ${displayName}`}
+                          >
+                            ⤢
+                          </button>
+                        </>
+                      )}
                       <img
                         src={getPhotoThumbUrl(photo)}
                         alt={displayName}
@@ -471,7 +686,7 @@ export default function App() {
                           .join(' · ')}
                       </span>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </section>
@@ -504,6 +719,23 @@ export default function App() {
           index={selectedIndex}
           onClose={() => setSelectedIndex(null)}
           onNavigate={setSelectedIndex}
+        />
+      )}
+
+      {isAdmin && selectedIdList.length > 0 && (
+        <MoveBar
+          selectedIds={selectedIdList}
+          adminToken={adminToken}
+          onClearSelection={handleClearSelection}
+          onMoved={handleMoved}
+          onUnauthorized={handleAdminUnauthorized}
+        />
+      )}
+
+      {showPinModal && (
+        <AdminPinModal
+          onAuthenticated={handleAdminAuthenticated}
+          onClose={() => setShowPinModal(false)}
         />
       )}
 

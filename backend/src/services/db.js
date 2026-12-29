@@ -293,3 +293,117 @@ export function getPhotoFacets() {
 
   return { uploaders, days, spots };
 }
+
+export function getAdminSummary() {
+  const db = getDb();
+
+  const totalRow = db.prepare('SELECT COUNT(*) AS count FROM photos').get();
+  const total = Number(totalRow?.count || 0);
+
+  const bucketRows = db
+    .prepare('SELECT bucket, COUNT(*) AS count FROM photos GROUP BY bucket')
+    .all();
+
+  const byBucket = { tagged: 0, unsorted: 0 };
+  for (const row of bucketRows) {
+    if (row.bucket === 'tagged' || row.bucket === 'unsorted') {
+      byBucket[row.bucket] = Number(row.count);
+    }
+  }
+
+  const dayRows = db
+    .prepare(
+      `SELECT day_key AS dayKey,
+              COUNT(*) AS total,
+              SUM(CASE WHEN bucket = 'tagged' THEN 1 ELSE 0 END) AS tagged,
+              SUM(CASE WHEN bucket = 'unsorted' THEN 1 ELSE 0 END) AS unsorted
+       FROM photos
+       GROUP BY day_key
+       ORDER BY day_key ASC`,
+    )
+    .all();
+
+  const byDay = dayRows.map((row) => ({
+    dayKey: row.dayKey,
+    total: Number(row.total),
+    tagged: Number(row.tagged || 0),
+    unsorted: Number(row.unsorted || 0),
+  }));
+
+  const spotRows = db
+    .prepare(
+      `SELECT day_key AS dayKey,
+              spot,
+              bucket,
+              COUNT(*) AS count
+       FROM photos
+       GROUP BY day_key, LOWER(spot), bucket
+       ORDER BY day_key ASC, count DESC, spot ASC`,
+    )
+    .all();
+
+  const bySpot = spotRows.map((row) => ({
+    dayKey: row.dayKey,
+    spot: row.spot,
+    bucket: row.bucket,
+    count: Number(row.count),
+  }));
+
+  return {
+    total,
+    byBucket,
+    byDay,
+    bySpot,
+  };
+}
+
+export function applyPhotoMovesTransaction(updates) {
+  if (!Array.isArray(updates) || updates.length === 0) {
+    return [];
+  }
+
+  const db = getDb();
+  const updateStmt = db.prepare(`
+    UPDATE photos
+    SET day_key = ?,
+        spot = ?,
+        bucket = ?,
+        filename = ?,
+        relative_path = ?,
+        size_bytes = ?,
+        mtime_ms = ?
+    WHERE id = ?
+  `);
+
+  const selectStmt = db.prepare('SELECT * FROM photos WHERE id = ?');
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const updatedItems = [];
+    for (const u of updates) {
+      updateStmt.run(
+        u.dayKey,
+        u.spot,
+        u.bucket,
+        u.filename,
+        u.relativePath,
+        u.sizeBytes,
+        u.mtimeMs,
+        u.id,
+      );
+      const row = selectStmt.get(u.id);
+      if (row) {
+        updatedItems.push(serializePhotoRow(row));
+      }
+    }
+    db.exec('COMMIT;');
+    return updatedItems;
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // Ignore rollback error if transaction already closed.
+    }
+    throw err;
+  }
+}
