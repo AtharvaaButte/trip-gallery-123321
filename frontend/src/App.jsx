@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import Lightbox from './components/Lightbox.jsx';
+import UploadPanel from './components/UploadPanel.jsx';
 import { API_BASE_URL, apiUrl, getPhotoUrl } from './config/api.js';
 
 function formatBytes(bytes) {
@@ -107,6 +108,8 @@ export default function App() {
       </header>
 
       <main className="main-content">
+        <UploadPanel onUploaded={() => fetchPhotos({ isRefresh: true })} />
+
         {error && (
           <div className="state-card state-error" role="alert">
             <h2>Unable to load photos</h2>
