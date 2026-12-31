@@ -11,13 +11,13 @@ import FamilySelectBar from './components/FamilySelectBar.jsx';
 import FilterDrawer from './components/FilterDrawer.jsx';
 import {
   IconCheck,
+  IconDownload,
   IconExpand,
   IconFilter,
   IconHeart,
   IconImage,
   IconLock,
   IconRefresh,
-  IconSelect,
   IconUpload,
   IconX,
 } from './components/Icons.jsx';
@@ -26,12 +26,22 @@ import ToastBanner from './components/ToastBanner.jsx';
 import UploadSheet from './components/UploadSheet.jsx';
 import { apiUrl, getPhotoThumbUrl } from './config/api.js';
 import { useTapUnlock } from './hooks/useTapUnlock.js';
+import { downloadSinglePhoto } from './utils/mediaActions.js';
 
 const UPLOADER_STORAGE_KEY = 'trip-gallery:uploader-name';
 const ADMIN_SESSION_KEY = 'trip-gallery:admin-session';
 const LIKED_IDS_KEY = 'trip-gallery:liked-ids';
 const PAGE_LIMIT = 24;
+const LONG_PRESS_MS = 500;
+const LONG_PRESS_MOVE_TOLERANCE_PX = 10;
 const SKELETON_HEIGHTS = [180, 230, 210, 165, 245, 195, 220, 175];
+
+function formatFileSize(bytes) {
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value <= 0) return '';
+  if (value < 1024 * 1024) return `${Math.max(1, Math.round(value / 1024))} KB`;
+  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 function readLikedIds() {
   try {
@@ -103,6 +113,10 @@ function saveAdminSession(session) {
 
 export default function App() {
   const toastTimerRef = useRef(null);
+  const longPressTimerRef = useRef(null);
+  const longPressStartRef = useRef(null);
+  const longPressTriggeredRef = useRef(false);
+  const savedCardTimerRef = useRef(null);
 
   const [uploaderName, setUploaderName] = useState(readSavedUploaderName);
 
@@ -118,6 +132,8 @@ export default function App() {
   const [selectedUploader, setSelectedUploader] = useState('');
   const [sortBy, setSortBy] = useState('recent'); // 'recent' | 'popular' | 'oldest'
   const [likedIds, setLikedIds] = useState(readLikedIds);
+  const [savingCardId, setSavingCardId] = useState(null);
+  const [savedCardId, setSavedCardId] = useState(null);
 
   // Data
   const [items, setItems] = useState([]);
@@ -175,8 +191,94 @@ export default function App() {
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
       }
+      if (longPressTimerRef.current) {
+        clearTimeout(longPressTimerRef.current);
+      }
+      if (savedCardTimerRef.current) {
+        clearTimeout(savedCardTimerRef.current);
+      }
     };
   }, []);
+
+  const cancelLongPress = useCallback(() => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  }, []);
+
+  const enterSelectWithPhoto = useCallback(
+    (photoId) => {
+      if (!isAdmin) {
+        setFamilySelectMode(true);
+      }
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.add(photoId);
+        return next;
+      });
+    },
+    [isAdmin],
+  );
+
+  const handleCardPointerDown = useCallback(
+    (event, photoId) => {
+      if (isSelecting) return;
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+
+      cancelLongPress();
+      longPressTriggeredRef.current = false;
+      longPressStartRef.current = { x: event.clientX, y: event.clientY };
+
+      longPressTimerRef.current = setTimeout(() => {
+        longPressTimerRef.current = null;
+        longPressStartRef.current = null;
+        longPressTriggeredRef.current = true;
+        enterSelectWithPhoto(photoId);
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          navigator.vibrate(25);
+        }
+      }, LONG_PRESS_MS);
+    },
+    [cancelLongPress, enterSelectWithPhoto, isSelecting],
+  );
+
+  const handleCardPointerMove = useCallback(
+    (event) => {
+      const start = longPressStartRef.current;
+      if (!start || !longPressTimerRef.current) return;
+      const dx = event.clientX - start.x;
+      const dy = event.clientY - start.y;
+      if (Math.hypot(dx, dy) > LONG_PRESS_MOVE_TOLERANCE_PX) {
+        cancelLongPress();
+      }
+    },
+    [cancelLongPress],
+  );
+
+  const handleCardDownload = useCallback(
+    async (photo) => {
+      if (!photo?.id || savingCardId === photo.id) return;
+      setSavingCardId(photo.id);
+      try {
+        await downloadSinglePhoto(photo);
+        setSavedCardId(photo.id);
+        if (savedCardTimerRef.current) {
+          clearTimeout(savedCardTimerRef.current);
+        }
+        savedCardTimerRef.current = setTimeout(() => {
+          setSavedCardId((curr) => (curr === photo.id ? null : curr));
+        }, 1800);
+        showToast({ type: 'success', message: 'Photo saved to device.' });
+      } catch {
+        showToast({ type: 'error', message: 'Could not download photo.' });
+      } finally {
+        setSavingCardId((curr) => (curr === photo.id ? null : curr));
+      }
+    },
+    [savingCardId, showToast],
+  );
 
   const handleSaveUploader = useCallback((cleanName) => {
     setUploaderName(cleanName);
@@ -371,16 +473,6 @@ export default function App() {
     setSelectedSpot('');
   }
 
-  function handleToggleFamilySelect() {
-    if (isAdmin) return;
-    setFamilySelectMode((prev) => {
-      if (prev) {
-        setSelectedIds(new Set());
-      }
-      return !prev;
-    });
-  }
-
   function handleCancelFamilySelect() {
     setFamilySelectMode(false);
     setSelectedIds(new Set());
@@ -420,6 +512,9 @@ export default function App() {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
+      if (!isAdmin && next.size === 0) {
+        setFamilySelectMode(false);
+      }
       return next;
     });
   }
@@ -655,18 +750,6 @@ export default function App() {
           </div>
 
           <div className="nav-actions">
-            {!isAdmin && (
-              <button
-                type="button"
-                className={`nav-btn ${familySelectMode ? 'is-amber' : ''}`}
-                onClick={handleToggleFamilySelect}
-                aria-pressed={familySelectMode}
-              >
-                <IconSelect size={15} />
-                <span className="nav-btn-label">Select</span>
-              </button>
-            )}
-
             <button
               type="button"
               className={`nav-btn ${filterOpen ? 'is-active' : ''}`}
@@ -916,13 +999,34 @@ export default function App() {
                 const isSelected = selectedIds.has(photo.id);
                 const isLiked = likedIds.has(photo.id);
                 const likesCount = Number(photo.likes_count ?? photo.likesCount ?? 0);
-                const pillText = `${dayLabel} · ${photo.spot}`;
+                const sizeLabel = formatFileSize(photo.sizeBytes ?? photo.size);
+                const metaText = photo.spot ? `${dayLabel} · ${photo.spot}` : dayLabel;
+                const isSavedCard = savedCardId === photo.id;
+                const isSavingCard = savingCardId === photo.id;
 
                 return (
                   <article
                     key={photo.id}
                     className={`photo-card ${isSelected ? 'is-selected' : ''}`}
+                    onPointerDown={(e) => {
+                      if (e.target.closest('button')) return;
+                      handleCardPointerDown(e, photo.id);
+                    }}
+                    onPointerMove={handleCardPointerMove}
+                    onPointerUp={cancelLongPress}
+                    onPointerCancel={cancelLongPress}
+                    onPointerLeave={cancelLongPress}
+                    onContextMenu={(e) => {
+                      if (e.target.closest('button')) return;
+                      e.preventDefault();
+                      cancelLongPress();
+                      enterSelectWithPhoto(photo.id);
+                    }}
                     onClick={() => {
+                      if (longPressTriggeredRef.current) {
+                        longPressTriggeredRef.current = false;
+                        return;
+                      }
                       if (isSelecting) {
                         toggleSelectPhoto(photo.id);
                       } else {
@@ -945,6 +1049,19 @@ export default function App() {
                     }
                     aria-pressed={isSelecting ? isSelected : undefined}
                   >
+                    <div className="photo-card-header">
+                      <span
+                        className={`photo-meta-label ${
+                          photo.bucket === 'unsorted' ? 'is-amber' : ''
+                        }`}
+                      >
+                        {metaText}
+                      </span>
+                      {sizeLabel && (
+                        <span className="photo-size-label">{sizeLabel}</span>
+                      )}
+                    </div>
+
                     <div className="photo-media">
                       {isSelecting && (
                         <>
@@ -973,17 +1090,11 @@ export default function App() {
                         alt={displayName}
                         loading="lazy"
                         decoding="async"
+                        draggable={false}
                       />
                     </div>
 
                     <div className="photo-footer">
-                      <span
-                        className={`photo-pill ${
-                          photo.bucket === 'unsorted' ? 'photo-pill-amber' : ''
-                        }`}
-                      >
-                        {pillText}
-                      </span>
                       <button
                         type="button"
                         className={`card-like-btn ${isLiked ? 'is-liked' : ''}`}
@@ -994,9 +1105,26 @@ export default function App() {
                         aria-label={isLiked ? `Unlike ${displayName}` : `Like ${displayName}`}
                         aria-pressed={isLiked}
                       >
-                        <IconHeart size={13} filled={isLiked} />
+                        <IconHeart size={14} filled={isLiked} />
                         {likesCount > 0 && (
                           <span className="card-like-count">{likesCount}</span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        className={`card-download-btn ${isSavedCard ? 'is-saved' : ''}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleCardDownload(photo);
+                        }}
+                        disabled={isSavingCard}
+                        aria-label={isSavedCard ? `Saved ${displayName}` : `Download ${displayName}`}
+                      >
+                        {isSavedCard ? (
+                          <IconCheck size={14} />
+                        ) : (
+                          <IconDownload size={14} />
                         )}
                       </button>
                     </div>

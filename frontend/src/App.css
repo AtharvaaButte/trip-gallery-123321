@@ -695,6 +695,10 @@ body {
   overflow: hidden;
   box-shadow: var(--shadow-card);
   cursor: pointer;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   transition: transform 150ms ease, box-shadow 150ms ease, border-color 150ms ease;
 }
 
@@ -777,8 +781,41 @@ body {
   background: rgba(27, 34, 40, 0.85);
 }
 
-.photo-footer {
+.photo-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
   padding: 6px 8px;
+  background: var(--surface);
+  border-bottom: 1px solid #f2ede5;
+}
+
+.photo-meta-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.photo-meta-label.is-amber {
+  color: #a05e1c;
+}
+
+.photo-size-label {
+  flex-shrink: 0;
+  font-size: 0.66rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.photo-footer {
+  padding: 5px 8px;
   background: var(--surface);
   border-top: 1px solid #f2ede5;
   display: flex;
@@ -787,19 +824,40 @@ body {
   gap: 6px;
 }
 
-.photo-pill {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.72rem;
-  font-weight: 600;
+.card-download-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--text-secondary);
+  border-radius: 999px;
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 140ms ease, background-color 140ms ease, transform 120ms ease;
 }
 
-.photo-pill-amber {
-  color: #a05e1c;
+.card-download-btn:hover:not(:disabled) {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.card-download-btn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.card-download-btn.is-saved {
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.card-download-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .card-like-btn {

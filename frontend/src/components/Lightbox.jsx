@@ -163,7 +163,9 @@ export default function Lightbox({
             aria-pressed={isLiked}
           >
             <IconHeart size={16} filled={isLiked} />
-            <span className="lightbox-like-count">{likesCount}</span>
+            {likesCount > 0 && (
+              <span className="lightbox-like-count">{likesCount}</span>
+            )}
           </button>
 
           <button
