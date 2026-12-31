@@ -864,6 +864,9 @@ export default function App() {
         {/* Active removable filter pills + feed count */}
         <div className="feed-meta-row">
           <div className="active-chips">
+            <span className="feed-count">
+              {loading ? 'Loading…' : `${total} ${total === 1 ? 'photo' : 'photos'}`}
+            </span>
             {selectedDay && (
               <button
                 type="button"
@@ -905,28 +908,41 @@ export default function App() {
           </div>
 
           <div className="feed-meta-right">
-            <select
-              aria-label="Sort photos"
-              className="sort-select"
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value)}
-            >
-              <option value="recent">Recent</option>
-              <option value="popular">Popular</option>
-              <option value="oldest">Oldest</option>
-            </select>
-            <span className="feed-count">
-              {loading ? 'Loading…' : `${total} ${total === 1 ? 'photo' : 'photos'}`}
-            </span>
+            <div className="sort-select-wrap">
+              <select
+                aria-label="Sort photos"
+                className="sort-select"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value)}
+              >
+                <option value="recent">Recent</option>
+                <option value="popular">Popular</option>
+                <option value="oldest">Oldest</option>
+              </select>
+              <svg
+                className="sort-select-chevron"
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </div>
             <button
               type="button"
-              className="icon-btn-subtle"
+              className="refresh-icon-btn"
               onClick={handleRefresh}
               disabled={loading || refreshing}
               aria-label="Refresh gallery"
             >
               <span className={refreshing ? 'spin-inline' : ''}>
-                <IconRefresh size={15} />
+                <IconRefresh size={14} />
               </span>
             </button>
           </div>
