@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { ITINERARY, getSpotsForDay } from '../../../shared/itinerary.js';
+import {
+  ITINERARY,
+  formatDayShort,
+  getDayByKey,
+  getSpotsForDay,
+  inferDayKeyFromDate,
+} from '../../../shared/itinerary.js';
 import { apiUrl } from '../config/api.js';
 import { IconCheck, IconUpload, IconX } from './Icons.jsx';
 
@@ -111,9 +117,11 @@ export default function UploadSheet({
   const activeXhrRef = useRef(null);
   const cancelRequestedRef = useRef(false);
 
+  const inferredDayKey = inferDayKeyFromDate();
   const [editingName, setEditingName] = useState(false);
+  const [editingDay, setEditingDay] = useState(false);
   const [nameDraft, setNameDraft] = useState(uploaderName || '');
-  const [dayKey, setDayKey] = useState(defaultDayKey);
+  const [dayKey, setDayKey] = useState(defaultDayKey || inferredDayKey);
   const [selectedSpot, setSelectedSpot] = useState('');
   const [customSpot, setCustomSpot] = useState('');
   // Each item: { id, file, previewUrl, status: 'queued'|'uploading'|'done'|'failed', progress, error }
@@ -122,6 +130,7 @@ export default function UploadSheet({
   const [uploading, setUploading] = useState(false);
   const [feedback, setFeedback] = useState(null);
 
+  const activeDay = getDayByKey(dayKey);
   const presetSpots = getSpotsForDay(dayKey);
   const isCustomSpotActive =
     dayKey === 'extras' || selectedSpot === CUSTOM_SPOT_OPTION;
@@ -152,9 +161,10 @@ export default function UploadSheet({
     if (!open) return;
     setNameDraft(uploaderName || '');
     setEditingName(!uploaderName);
+    setEditingDay(false);
     setFeedback(null);
-    if (defaultDayKey && itemsRef.current.length === 0) {
-      setDayKey(defaultDayKey);
+    if (itemsRef.current.length === 0) {
+      setDayKey(defaultDayKey || inferDayKeyFromDate());
     }
 
     const previousOverflow = document.body.style.overflow;
@@ -544,26 +554,48 @@ export default function UploadSheet({
             )}
           </div>
 
-          {/* Day & Spot */}
+          {/* Pre-fixed Day (inferred from current date) & Spot */}
           <div className="sheet-fields">
-            <div className="field-group">
-              <label htmlFor="sheet-day" className="field-label">
-                Day <span className="field-req">*</span>
-              </label>
-              <select
-                id="sheet-day"
-                className="field-control"
-                value={dayKey}
-                onChange={handleDayChange}
-                disabled={uploading}
-              >
-                {ITINERARY.map((day) => (
-                  <option key={day.key} value={day.key}>
-                    {day.label}
-                    {day.spots.length > 0 ? ` — ${day.spots.join(', ')}` : ' — Optional custom spot'}
-                  </option>
-                ))}
-              </select>
+            <div className="uploader-card upload-day-card">
+              <div className="uploader-display-row">
+                <div className="uploader-meta">
+                  <span className="uploader-label">
+                    Trip day {dayKey === inferredDayKey ? '(today)' : '(override)'}
+                  </span>
+                  <strong className="uploader-value">{formatDayShort(dayKey)}</strong>
+                  {activeDay?.dressCode && (
+                    <span className="day-dress-code">
+                      Dress Code: {activeDay.dressCode}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="text-link"
+                  onClick={() => setEditingDay((prev) => !prev)}
+                  disabled={uploading}
+                >
+                  {editingDay ? 'Done' : 'Change'}
+                </button>
+              </div>
+
+              {editingDay && (
+                <select
+                  id="sheet-day"
+                  aria-label="Override trip day"
+                  className="field-control upload-day-select"
+                  value={dayKey}
+                  onChange={handleDayChange}
+                  disabled={uploading}
+                >
+                  {ITINERARY.map((day) => (
+                    <option key={day.key} value={day.key}>
+                      {formatDayShort(day.key)}
+                      {day.dressCode ? ` — ${day.dressCode}` : ''}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
 
             {dayKey !== 'extras' && (

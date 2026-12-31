@@ -5,12 +5,14 @@ import { Router } from 'express';
 import multer from 'multer';
 import { isValidDayKey } from '../../../shared/itinerary.js';
 import {
+  VALID_SORTS,
   applyPhotoMovesTransaction,
   deletePhotosTransaction,
   getPhotoById,
   getPhotoFacets,
   insertPhotoRecord,
   queryPhotos,
+  updatePhotoLikes,
 } from '../services/db.js';
 import { requireAdmin } from '../services/adminAuth.js';
 import {
@@ -117,6 +119,7 @@ router.get('/photos', (req, res, next) => {
     const spot = typeof req.query.spot === 'string' ? req.query.spot.trim() : '';
     const bucket = typeof req.query.bucket === 'string' ? req.query.bucket.trim() : '';
     const uploader = typeof req.query.uploader === 'string' ? req.query.uploader.trim() : '';
+    const sort = typeof req.query.sort === 'string' ? req.query.sort.trim().toLowerCase() : 'recent';
     const limit = req.query.limit ?? 24;
     const cursor = typeof req.query.cursor === 'string' ? req.query.cursor.trim() : '';
 
@@ -126,8 +129,11 @@ router.get('/photos', (req, res, next) => {
     if (bucket && bucket !== 'tagged' && bucket !== 'unsorted') {
       return res.status(400).json({ error: `Invalid bucket filter "${bucket}".` });
     }
+    if (sort && !VALID_SORTS.has(sort)) {
+      return res.status(400).json({ error: `Invalid sort option "${sort}". Use recent, popular, or oldest.` });
+    }
 
-    const result = queryPhotos({ day, spot, bucket, uploader, limit, cursor });
+    const result = queryPhotos({ day, spot, bucket, uploader, sort: sort || 'recent', limit, cursor });
     res.set('Cache-Control', 'no-store');
     return res.json(result);
   } catch (err) {
@@ -683,6 +689,34 @@ router.delete('/photos/:id', requireAdmin, async (req, res, next) => {
       return res.status(status).json({ error: firstError, ...result });
     }
     return res.status(200).json(result);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/photos/:id/like', (req, res, next) => {
+  try {
+    const id = parsePhotoId(req.params.id);
+    if (!id) {
+      return res.status(400).json({ error: 'Invalid photo ID.' });
+    }
+
+    const rawAction = typeof req.body?.action === 'string' ? req.body.action.trim().toLowerCase() : 'like';
+    if (rawAction !== 'like' && rawAction !== 'unlike') {
+      return res.status(400).json({ error: 'Invalid action. Use "like" or "unlike".' });
+    }
+
+    const updated = updatePhotoLikes(id, rawAction);
+    if (!updated) {
+      return res.status(404).json({ error: 'Photo not found.' });
+    }
+
+    return res.status(200).json({
+      id: updated.id,
+      likes_count: updated.likes_count,
+      likesCount: updated.likesCount,
+      photo: updated,
+    });
   } catch (err) {
     return next(err);
   }

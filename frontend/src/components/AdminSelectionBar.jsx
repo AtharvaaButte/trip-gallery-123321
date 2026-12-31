@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ITINERARY, getSpotsForDay } from '../../../shared/itinerary.js';
+import { ITINERARY, formatDayShort, getSpotsForDay } from '../../../shared/itinerary.js';
 import { apiUrl } from '../config/api.js';
 import { IconLock, IconTrash } from './Icons.jsx';
 
@@ -222,7 +222,7 @@ export default function AdminSelectionBar({
             >
               {ITINERARY.map((day) => (
                 <option key={day.key} value={day.key}>
-                  {day.label}
+                  {formatDayShort(day.key)}
                   {day.key === 'extras' ? ' (custom)' : ''}
                 </option>
               ))}

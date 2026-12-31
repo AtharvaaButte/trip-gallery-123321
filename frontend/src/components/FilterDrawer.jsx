@@ -1,4 +1,4 @@
-import { ITINERARY } from '../../../shared/itinerary.js';
+import { ITINERARY, formatDayShort } from '../../../shared/itinerary.js';
 import { IconX } from './Icons.jsx';
 
 export default function FilterDrawer({
@@ -54,7 +54,7 @@ export default function FilterDrawer({
                 className={`pill ${selectedDay === day.key ? 'pill-active' : ''}`}
                 onClick={() => onSelectDay(selectedDay === day.key ? '' : day.key)}
               >
-                {day.label}
+                {formatDayShort(day.key)}
                 {count > 0 && <span className="pill-count">{count}</span>}
               </button>
             );

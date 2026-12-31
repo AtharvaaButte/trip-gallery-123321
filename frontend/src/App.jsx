@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getDayByKey, getSpotsForDay } from '../../shared/itinerary.js';
+import {
+  formatDayShort,
+  getDayByKey,
+  getSpotsForDay,
+  inferDayKeyFromDate,
+} from '../../shared/itinerary.js';
 import AdminPinModal from './components/AdminPinModal.jsx';
 import AdminSelectionBar from './components/AdminSelectionBar.jsx';
 import FamilySelectBar from './components/FamilySelectBar.jsx';
@@ -8,6 +13,7 @@ import {
   IconCheck,
   IconExpand,
   IconFilter,
+  IconHeart,
   IconImage,
   IconLock,
   IconRefresh,
@@ -23,8 +29,29 @@ import { useTapUnlock } from './hooks/useTapUnlock.js';
 
 const UPLOADER_STORAGE_KEY = 'trip-gallery:uploader-name';
 const ADMIN_SESSION_KEY = 'trip-gallery:admin-session';
+const LIKED_IDS_KEY = 'trip-gallery:liked-ids';
 const PAGE_LIMIT = 24;
 const SKELETON_HEIGHTS = [180, 230, 210, 165, 245, 195, 220, 175];
+
+function readLikedIds() {
+  try {
+    const raw = window.localStorage.getItem(LIKED_IDS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((id) => Number.isInteger(id) && id > 0));
+  } catch {
+    return new Set();
+  }
+}
+
+function saveLikedIds(idSet) {
+  try {
+    window.localStorage.setItem(LIKED_IDS_KEY, JSON.stringify(Array.from(idSet)));
+  } catch {
+    // Ignore storage access errors.
+  }
+}
 
 function readSavedUploaderName() {
   try {
@@ -85,10 +112,12 @@ export default function App() {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [familySelectMode, setFamilySelectMode] = useState(false);
 
-  // Filters
+  // Filters & sort
   const [selectedDay, setSelectedDay] = useState('');
   const [selectedSpot, setSelectedSpot] = useState('');
   const [selectedUploader, setSelectedUploader] = useState('');
+  const [sortBy, setSortBy] = useState('recent'); // 'recent' | 'popular' | 'oldest'
+  const [likedIds, setLikedIds] = useState(readLikedIds);
 
   // Data
   const [items, setItems] = useState([]);
@@ -185,6 +214,7 @@ export default function App() {
 
       const params = new URLSearchParams();
       params.set('limit', String(PAGE_LIMIT));
+      params.set('sort', sortBy);
       if (activeTab === 'unsorted') {
         params.set('bucket', 'unsorted');
       }
@@ -247,7 +277,7 @@ export default function App() {
         setRefreshing(false);
       }
     },
-    [activeTab, selectedDay, selectedSpot, selectedUploader, showToast],
+    [activeTab, selectedDay, selectedSpot, selectedUploader, sortBy, showToast],
   );
 
   useEffect(() => {
@@ -522,8 +552,85 @@ export default function App() {
   const activeFilterCount =
     (selectedDay ? 1 : 0) + (selectedSpot ? 1 : 0) + (selectedUploader ? 1 : 0);
 
-  const defaultUploadDay = selectedDay || (activeTab === 'unsorted' ? 'extras' : 'day_0');
+  const defaultUploadDay = selectedDay || (activeTab === 'unsorted' ? 'extras' : inferDayKeyFromDate());
   const hasBottomBar = isAdmin || familySelectMode;
+
+  const handleToggleLike = useCallback(
+    async (photo) => {
+      if (!photo?.id) return;
+      const photoId = photo.id;
+      const wasLiked = likedIds.has(photoId);
+      const nextLiked = !wasLiked;
+      const action = nextLiked ? 'like' : 'unlike';
+      const delta = nextLiked ? 1 : -1;
+      const previousCount = Number(photo.likes_count ?? photo.likesCount ?? 0);
+      const optimisticCount = Math.max(0, previousCount + delta);
+
+      // Optimistic update
+      setLikedIds((prev) => {
+        const next = new Set(prev);
+        if (nextLiked) next.add(photoId);
+        else next.delete(photoId);
+        saveLikedIds(next);
+        return next;
+      });
+      setItems((prev) =>
+        prev.map((item) =>
+          item.id === photoId
+            ? { ...item, likes_count: optimisticCount, likesCount: optimisticCount }
+            : item,
+        ),
+      );
+
+      try {
+        const res = await fetch(apiUrl(`/api/photos/${photoId}/like`), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({ action }),
+        });
+
+        const contentType = res.headers.get('content-type') || '';
+        const payload = contentType.includes('application/json') ? await res.json() : null;
+
+        if (!res.ok) {
+          throw new Error(payload?.error || `Like failed (${res.status})`);
+        }
+
+        const serverCount = Number(payload?.likes_count ?? payload?.likesCount ?? optimisticCount);
+        setItems((prev) =>
+          prev.map((item) =>
+            item.id === photoId
+              ? { ...item, likes_count: serverCount, likesCount: serverCount }
+              : item,
+          ),
+        );
+      } catch {
+        // Roll back on failure
+        setLikedIds((prev) => {
+          const next = new Set(prev);
+          if (wasLiked) next.add(photoId);
+          else next.delete(photoId);
+          saveLikedIds(next);
+          return next;
+        });
+        setItems((prev) =>
+          prev.map((item) =>
+            item.id === photoId
+              ? { ...item, likes_count: previousCount, likesCount: previousCount }
+              : item,
+          ),
+        );
+        showToast({
+          type: 'error',
+          message: 'Could not update like right now.',
+        });
+      }
+    },
+    [likedIds, showToast],
+  );
 
   return (
     <div className={`app-shell ${hasBottomBar ? 'has-bottom-bar' : ''}`}>
@@ -683,7 +790,7 @@ export default function App() {
                   setSelectedSpot('');
                 }}
               >
-                <span>{getDayByKey(selectedDay)?.label || selectedDay}</span>
+                <span>{formatDayShort(selectedDay)}</span>
                 <IconX size={12} />
               </button>
             )}
@@ -715,6 +822,16 @@ export default function App() {
           </div>
 
           <div className="feed-meta-right">
+            <select
+              aria-label="Sort photos"
+              className="sort-select"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+            >
+              <option value="recent">Recent</option>
+              <option value="popular">Popular</option>
+              <option value="oldest">Oldest</option>
+            </select>
             <span className="feed-count">
               {loading ? 'Loading…' : `${total} ${total === 1 ? 'photo' : 'photos'}`}
             </span>
@@ -797,6 +914,8 @@ export default function App() {
                 const dayLabel = getDayByKey(photo.dayKey)?.label || photo.dayKey;
                 const displayName = photo.originalName || photo.filename || photo.name;
                 const isSelected = selectedIds.has(photo.id);
+                const isLiked = likedIds.has(photo.id);
+                const likesCount = Number(photo.likes_count ?? photo.likesCount ?? 0);
                 const pillText = `${dayLabel} · ${photo.spot}`;
 
                 return (
@@ -865,6 +984,21 @@ export default function App() {
                       >
                         {pillText}
                       </span>
+                      <button
+                        type="button"
+                        className={`card-like-btn ${isLiked ? 'is-liked' : ''}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleToggleLike(photo);
+                        }}
+                        aria-label={isLiked ? `Unlike ${displayName}` : `Like ${displayName}`}
+                        aria-pressed={isLiked}
+                      >
+                        <IconHeart size={13} filled={isLiked} />
+                        {likesCount > 0 && (
+                          <span className="card-like-count">{likesCount}</span>
+                        )}
+                      </button>
                     </div>
                   </article>
                 );
@@ -894,6 +1028,8 @@ export default function App() {
         <Lightbox
           photos={items}
           index={selectedIndex}
+          likedIds={likedIds}
+          onToggleLike={handleToggleLike}
           onClose={() => setSelectedIndex(null)}
           onNavigate={setSelectedIndex}
           onNotify={showToast}

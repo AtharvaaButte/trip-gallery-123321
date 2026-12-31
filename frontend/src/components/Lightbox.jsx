@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { getDayByKey } from '../../../shared/itinerary.js';
+import { formatDayShort, getDayByKey } from '../../../shared/itinerary.js';
 import { getPhotoFileUrl } from '../config/api.js';
-import { downloadSinglePhoto, sharePhotos } from '../utils/mediaActions.js';
+import { downloadSinglePhoto } from '../utils/mediaActions.js';
 import {
   IconCheck,
   IconChevronLeft,
   IconChevronRight,
   IconDownload,
-  IconShare,
+  IconHeart,
   IconX,
 } from './Icons.jsx';
 
@@ -27,7 +27,15 @@ function formatDate(mtimeMs) {
   });
 }
 
-export default function Lightbox({ photos, index, onClose, onNavigate, onNotify }) {
+export default function Lightbox({
+  photos,
+  index,
+  likedIds,
+  onToggleLike,
+  onClose,
+  onNavigate,
+  onNotify,
+}) {
   const touchStartX = useRef(null);
   const movedRef = useRef(false);
 
@@ -65,8 +73,11 @@ export default function Lightbox({ photos, index, onClose, onNavigate, onNotify 
   if (!photo) return null;
 
   const src = getPhotoFileUrl(photo);
-  const dayLabel = getDayByKey(photo.dayKey)?.label || photo.dayKey;
+  const day = getDayByKey(photo.dayKey);
+  const dayLabel = formatDayShort(photo.dayKey);
   const displayName = photo.originalName || photo.filename || photo.name;
+  const isLiked = likedIds?.has(photo.id) || false;
+  const likesCount = Number(photo.likes_count ?? photo.likesCount ?? 0);
 
   function goPrev() {
     onNavigate((index - 1 + photos.length) % photos.length);
@@ -131,19 +142,6 @@ export default function Lightbox({ photos, index, onClose, onNavigate, onNotify 
     }
   }
 
-  async function handleShare() {
-    try {
-      const result = await sharePhotos([photo]);
-      if (result.mode === 'copied') {
-        onNotify?.({ type: 'success', message: 'Photo link copied to clipboard.' });
-      } else if (result.mode === 'open' && result.url) {
-        window.open(result.url, '_blank', 'noopener');
-      }
-    } catch {
-      onNotify?.({ type: 'error', message: 'Could not share photo.' });
-    }
-  }
-
   return (
     <div
       className="lightbox"
@@ -159,11 +157,13 @@ export default function Lightbox({ photos, index, onClose, onNavigate, onNotify 
         <div className="lightbox-topbar-actions">
           <button
             type="button"
-            className="lightbox-icon-btn"
-            onClick={handleShare}
-            aria-label="Share photo"
+            className={`lightbox-like-btn ${isLiked ? 'is-liked' : ''}`}
+            onClick={() => onToggleLike?.(photo)}
+            aria-label={isLiked ? 'Unlike photo' : 'Like photo'}
+            aria-pressed={isLiked}
           >
-            <IconShare size={18} />
+            <IconHeart size={16} filled={isLiked} />
+            <span className="lightbox-like-count">{likesCount}</span>
           </button>
 
           <button
@@ -239,8 +239,11 @@ export default function Lightbox({ photos, index, onClose, onNavigate, onNotify 
           <span className={`lightbox-tag ${photo.bucket === 'unsorted' ? 'lightbox-tag-amber' : ''}`}>
             {photo.spot}
           </span>
+          {day?.dressCode && (
+            <span className="lightbox-tag lightbox-tag-soft">{day.dressCode}</span>
+          )}
           {photo.uploaderName && (
-            <span className="lightbox-tag lightbox-tag-soft">by {photo.uploaderName}</span>
+            <span className="lightbox-tag">by {photo.uploaderName}</span>
           )}
         </div>
         <p className="lightbox-name">{displayName}</p>

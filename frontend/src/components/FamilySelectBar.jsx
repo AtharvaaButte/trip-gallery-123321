@@ -1,21 +1,20 @@
 import { useState } from 'react';
-import { downloadPhotosBatch, sharePhotos } from '../utils/mediaActions.js';
-import { IconDownload, IconShare } from './Icons.jsx';
+import { downloadPhotosBatch } from '../utils/mediaActions.js';
+import { IconDownload } from './Icons.jsx';
 
 export default function FamilySelectBar({
   selectedPhotos,
   onCancel,
   onNotify,
 }) {
-  const [busyMode, setBusyMode] = useState(null); // 'download' | 'share' | null
+  const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState({ current: 0, total: 0 });
 
   const count = selectedPhotos.length;
-  const isBusy = busyMode !== null;
 
   async function handleDownload() {
-    if (count === 0 || isBusy) return;
-    setBusyMode('download');
+    if (count === 0 || downloading) return;
+    setDownloading(true);
     setProgress({ current: 0, total: count });
 
     try {
@@ -44,36 +43,8 @@ export default function FamilySelectBar({
         });
       }
     } finally {
-      setBusyMode(null);
+      setDownloading(false);
       setProgress({ current: 0, total: 0 });
-    }
-  }
-
-  async function handleShare() {
-    if (count === 0 || isBusy) return;
-    setBusyMode('share');
-    try {
-      const result = await sharePhotos(selectedPhotos);
-      if (result.mode === 'copied') {
-        onNotify?.({
-          type: 'success',
-          message: `Copied ${count === 1 ? 'link' : `${count} photo links`} to clipboard.`,
-        });
-      } else if (result.mode === 'native-files' || result.mode === 'native-link') {
-        onNotify?.({
-          type: 'success',
-          message: `Shared ${count} ${count === 1 ? 'photo' : 'photos'}.`,
-        });
-      } else if (result.mode === 'open' && result.url) {
-        window.open(result.url, '_blank', 'noopener');
-      }
-    } catch {
-      onNotify?.({
-        type: 'error',
-        message: 'Could not share selected photos.',
-      });
-    } finally {
-      setBusyMode(null);
     }
   }
 
@@ -83,7 +54,7 @@ export default function FamilySelectBar({
   return (
     <div className="floating-bar family-select-bar" role="region" aria-label="Selected photo actions">
       <div className="floating-bar-inner">
-        {busyMode === 'download' && (
+        {downloading && (
           <div className="bar-progress-row" aria-live="polite">
             <div className="bar-progress-track">
               <div className="bar-progress-fill" style={{ width: `${pct}%` }} />
@@ -95,37 +66,25 @@ export default function FamilySelectBar({
         )}
 
         <div className="family-bar-row">
-          <div className="family-bar-actions">
-            <button
-              type="button"
-              className="btn-primary bar-btn"
-              onClick={handleDownload}
-              disabled={count === 0 || isBusy}
-            >
-              <IconDownload size={16} />
-              <span>
-                {busyMode === 'download'
-                  ? `Saving ${progress.current}/${progress.total}`
-                  : `Download (${count})`}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className="btn-secondary bar-btn"
-              onClick={handleShare}
-              disabled={count === 0 || isBusy}
-            >
-              <IconShare size={16} />
-              <span>{busyMode === 'share' ? 'Sharing...' : 'Share'}</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            className="btn-primary bar-btn"
+            onClick={handleDownload}
+            disabled={count === 0 || downloading}
+          >
+            <IconDownload size={16} />
+            <span>
+              {downloading
+                ? `Saving ${progress.current}/${progress.total}`
+                : `Download (${count})`}
+            </span>
+          </button>
 
           <button
             type="button"
             className="btn-ghost bar-btn-cancel"
             onClick={onCancel}
-            disabled={isBusy}
+            disabled={downloading}
           >
             Cancel
           </button>
