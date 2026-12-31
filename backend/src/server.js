@@ -1,5 +1,5 @@
 import os from 'node:os';
-import app from './app.js';
+import app, { frontendServingStatus } from './app.js';
 import { isAdminConfigured } from './services/adminAuth.js';
 import { getDb, getDbPath } from './services/db.js';
 import { getLowStorageMb, getMaxUploadMb, getPhotoDir, reconcilePhotoDir } from './services/storage.js';
@@ -56,6 +56,9 @@ async function start() {
     console.log(`  Low Space:  ${getLowStorageMb()} MB guard threshold`);
     console.log(
       `  Admin Mode: ${isAdminConfigured() ? 'enabled (ADMIN_PIN set)' : 'disabled (ADMIN_PIN not set)'}`,
+    );
+    console.log(
+      `  Frontend:   ${frontendServingStatus.enabled ? `enabled (${frontendServingStatus.distDir})` : `disabled (${frontendServingStatus.reason})`}`,
     );
   });
 }
